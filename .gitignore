@@ -1,0 +1,23 @@
+# Local user config & runtime diagnostic logs (may contain personal layout/gameplay history)
+config.json
+logs/
+*.log
+
+# Local test screenshots (may contain in-game UID / nicknames)
+test-shots/
+*.png
+*.jpg
+*.jpeg
+*.bmp
+
+# Build / release archives
+dist/
+*.zip
+*.7z
+
+# OS / editor artifacts
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
