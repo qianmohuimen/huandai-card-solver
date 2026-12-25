@@ -324,10 +324,12 @@ public class DouZeroEngine {
         return net.EvaluateBatch(z810, xBatch, n);
     }
 
+    // Reserve strict 0.0% / 100.0% exclusively for mathematically proven deterministic endgames;
+    // clamp neural Q-value estimates to [0.5%, 99.5%] so Q-overshoot never creates fake 100% -> 85% drops!
     public static double QToWinRatePct(float q) {
         double wp = (q + 1.0) * 50.0;
-        if (wp < 0.0) wp = 0.0;
-        if (wp > 100.0) wp = 100.0;
+        if (wp < 0.5) wp = 0.5;
+        if (wp > 99.5) wp = 99.5;
         return Math.Round(wp, 1);
     }
 

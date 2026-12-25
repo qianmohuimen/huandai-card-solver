@@ -184,6 +184,8 @@ $script:State = @{
     LeftCardCount       = 17
     HudLeftLocked       = $false
     HudRightLocked      = $false
+    HudMyLocked         = $false
+    LastWorkerErrMsg    = ''
     RightPlayedTotal    = (New-Object int[] 15)
     LeftPlayedTotal     = (New-Object int[] 15)
     LastRightMove       = (New-Object int[] 15)
@@ -362,6 +364,8 @@ function Reset-MatchState {
     $script:State.LeftCardCount = 17
     $script:State.HudLeftLocked = $false
     $script:State.HudRightLocked = $false
+    $script:State.HudMyLocked = $false
+    $script:State.LastWorkerErrMsg = ''
     $script:State.RightPlayedTotal = New-Object int[] 15
     $script:State.LeftPlayedTotal = New-Object int[] 15
     $script:State.LastRightMove = New-Object int[] 15
@@ -659,7 +663,10 @@ function Apply-BatchDeduction {
     if ($ActorSeat -eq 1 -or $ActorSeat -eq 2) {
         if (Test-IsBombOrRocket -Counts15 $cnt15) { $script:State.BombsPlayed++ }
         if (-not $SuppressHistoryAppend) {
-            $script:State.ActionHistory.Add($cnt15)
+            # Quarantine invalid/partial observations: never pollute DouZero ActionHistory with illegal moves!
+            if (([DouDizhuAI]::ParsePlayedCards($cnt15)).IsValid) {
+                $script:State.ActionHistory.Add($cnt15)
+            }
         }
         Mark-PlayedBottomCardsIfLandlord -CardRanks $CardRanks -ActorSeat $ActorSeat
 
@@ -758,7 +765,75 @@ function Repair-ObservedOpponentPlay {
         }
     }
 
-    # Case 4: Straight (length L >= 5) missing 1 end card -> repair ONLY when unique legal completion exists!
+    # Case 4a: Straight with EXACTLY ONE internal missing rank (e.g. K Q J _ 9 8 7 -> K Q J 10 9 8 7, K Q J _ 9 8 -> K Q J 10 9 8)!
+    if ($obsTot -ge 4) {
+        $allSingleIn = $true; $minR = 99; $maxR = -1
+        for ($i = 0; $i -lt 15; $i++) {
+            if ($cnt15[$i] -gt 1 -or ($cnt15[$i] -eq 1 -and $i -gt 11)) { $allSingleIn = $false; break }
+            if ($cnt15[$i] -eq 1) {
+                if ($i -lt $minR) { $minR = $i }
+                if ($i -gt $maxR) { $maxR = $i }
+            }
+        }
+        if ($allSingleIn -and ($maxR - $minR + 1) -eq ($obsTot + 1)) {
+            $missR = -1
+            for ($i = $minR; $i -le $maxR; $i++) { if ($cnt15[$i] -eq 0) { $missR = $i; break } }
+            $canUseMiss = ($ActorSeat -eq 0) -or ($missR -ge 0 -and $avail15[$missR] -ge 1)
+            if ($missR -ge 0 -and $canUseMiss -and ($HudDelta -le 0 -or $HudDelta -eq ($obsTot + 1))) {
+                $cand = [int[]]$cnt15.Clone(); $cand[$missR] = 1
+                $cm = [DouDizhuAI]::ParsePlayedCards($cand)
+                if ($cm.IsValid -and $cm.Type -eq [MoveType]::Straight -and ($null -eq $prevMove -or $cm.Beats($prevMove))) {
+                    $fixedRanks = @(Convert-Counts15ToRanks -Counts $cand)
+                    return [PSCustomObject]@{ Ranks = $fixedRanks; Repaired = $true; Reason = '顺子缺张补全' }
+                }
+            }
+        }
+    }
+
+    # Case 4b: Pair-Straight (连对) with EXACTLY ONE internal missing pair (e.g. J J _ _ 9 9 -> J J 10 10 9 9)
+    # OR missing 1 single card (e.g. J J 10 9 9 -> J J 10 10 9 9)!
+    if ($obsTot -ge 4) {
+        $validPairRange = $true; $minP = 99; $maxP = -1; $cnt2 = 0; $cnt1 = 0; $singleAt = -1
+        for ($i = 0; $i -lt 15; $i++) {
+            if ($cnt15[$i] -gt 2 -or ($cnt15[$i] -gt 0 -and $i -gt 11)) { $validPairRange = $false; break }
+            if ($cnt15[$i] -gt 0) {
+                if ($i -lt $minP) { $minP = $i }
+                if ($i -gt $maxP) { $maxP = $i }
+                if ($cnt15[$i] -eq 2) { $cnt2++ } else { $cnt1++; $singleAt = $i }
+            }
+        }
+        $spanP = $maxP - $minP + 1
+        if ($validPairRange -and $spanP -ge 3) {
+            # Subcase i: Missing 1 full internal pair (e.g. J J 9 9 -> J J 10 10 9 9)
+            if ($cnt1 -eq 0 -and $cnt2 -eq ($spanP - 1) -and ($HudDelta -le 0 -or $HudDelta -eq ($spanP * 2))) {
+                $missP = -1
+                for ($i = $minP; $i -le $maxP; $i++) { if ($cnt15[$i] -eq 0) { $missP = $i; break } }
+                $canUseP = ($ActorSeat -eq 0) -or ($missP -ge 0 -and $avail15[$missP] -ge 2)
+                if ($missP -ge 0 -and $canUseP) {
+                    $cand = [int[]]$cnt15.Clone(); $cand[$missP] = 2
+                    $cm = [DouDizhuAI]::ParsePlayedCards($cand)
+                    if ($cm.IsValid -and $cm.Type -eq [MoveType]::PairStraight -and ($null -eq $prevMove -or $cm.Beats($prevMove))) {
+                        $fixedRanks = @(Convert-Counts15ToRanks -Counts $cand)
+                        return [PSCustomObject]@{ Ranks = $fixedRanks; Repaired = $true; Reason = '连对缺张补全' }
+                    }
+                }
+            }
+            # Subcase ii: Missing 1 card inside contiguous pair-straight (e.g. J J 10 9 9 -> J J 10 10 9 9)
+            if ($cnt1 -eq 1 -and $cnt2 -eq ($spanP - 1) -and ($HudDelta -le 0 -or $HudDelta -eq ($spanP * 2))) {
+                $canUse1 = ($ActorSeat -eq 0) -or ($singleAt -ge 0 -and $avail15[$singleAt] -ge 2)
+                if ($singleAt -ge 0 -and $canUse1) {
+                    $cand = [int[]]$cnt15.Clone(); $cand[$singleAt] = 2
+                    $cm = [DouDizhuAI]::ParsePlayedCards($cand)
+                    if ($cm.IsValid -and $cm.Type -eq [MoveType]::PairStraight -and ($null -eq $prevMove -or $cm.Beats($prevMove))) {
+                        $fixedRanks = @(Convert-Counts15ToRanks -Counts $cand)
+                        return [PSCustomObject]@{ Ranks = $fixedRanks; Repaired = $true; Reason = '连对缺张补全' }
+                    }
+                }
+            }
+        }
+    }
+
+    # Case 4c: Straight (length L >= 5) missing 1 end card -> repair ONLY when unique legal completion exists!
     $targetLen = 0
     if ($null -ne $prevMove -and $prevMove.Type -eq [MoveType]::Straight -and $obsTot -eq ($prevMove.TotalCards - 1) -and ($HudDelta -le 0 -or $HudDelta -eq $prevMove.TotalCards)) {
         $targetLen = $prevMove.TotalCards
@@ -900,16 +975,32 @@ function Update-OpponentPlayZone {
         if (Test-CountsSubset -Sub $rawCounts -Sup $active) {
             return $false
         }
-        # Superset (animation completing full hand) -> Deduct ONLY delta & update log!
+        # Superset (animation completing full hand) -> Repair if needed, deduct ONLY delta & quarantine invalid from ActionHistory!
         if (Test-CountsSubset -Sub $active -Sup $rawCounts) {
-            $deltaRanks = @(Get-CountsDiffRanks -Bigger $rawCounts -Smaller $active)
+            $hudDeltaSup = 0
+            if ($isRight) {
+                if ($script:State.HudRightLocked -and $script:State.PrePlayHudRightCount -ge 0) {
+                    $d = $script:State.PrePlayHudRightCount - $script:State.RightCardCount
+                    if ($d -gt 0 -and $d -le 20) { $hudDeltaSup = $d }
+                }
+            } else {
+                if ($script:State.HudLeftLocked -and $script:State.PrePlayHudLeftCount -ge 0) {
+                    $d = $script:State.PrePlayHudLeftCount - $script:State.LeftCardCount
+                    if ($d -gt 0 -and $d -le 20) { $hudDeltaSup = $d }
+                }
+            }
+            $repSup = Repair-ObservedOpponentPlay -ActorSeat $ActorSeat -RawRanks $NewRanks -HudDelta $hudDeltaSup -AlreadyActiveCounts $active
+            $supCounts = [DouDizhuAI]::RanksToCounts([string[]]$repSup.Ranks)
+            $wasPrevValid = ([DouDizhuAI]::ParsePlayedCards($active)).IsValid
+
+            $deltaRanks = @(Get-CountsDiffRanks -Bigger $supCounts -Smaller $active)
             if ($deltaRanks.Count -gt 0) {
                 Apply-BatchDeduction -CardRanks $deltaRanks -ActorSeat $ActorSeat -SuppressHistoryAppend $true
             }
             if ($isRight) {
-                $script:State.ActiveRightCounts = $rawCounts
-                $script:State.LiveRightRanks = @(Convert-Counts15ToRanks -Counts $rawCounts)
-                $script:State.LastRightMove = $rawCounts
+                $script:State.ActiveRightCounts = $supCounts
+                $script:State.LiveRightRanks = @(Convert-Counts15ToRanks -Counts $supCounts)
+                $script:State.LastRightMove = $supCounts
                 $script:State.TurnActedRight = $true
                 $script:State.PlaySeqCounter++; $script:State.RightPlaySeq = $script:State.PlaySeqCounter
                 if ($script:State.HudRightLocked -and $script:State.PrePlayHudRightCount -gt $script:State.RightCardCount) {
@@ -917,9 +1008,9 @@ function Update-OpponentPlayZone {
                     $script:State.RightPlayHudSynced = $true
                 }
             } else {
-                $script:State.ActiveLeftCounts = $rawCounts
-                $script:State.LiveLeftRanks = @(Convert-Counts15ToRanks -Counts $rawCounts)
-                $script:State.LastLeftMove = $rawCounts
+                $script:State.ActiveLeftCounts = $supCounts
+                $script:State.LiveLeftRanks = @(Convert-Counts15ToRanks -Counts $supCounts)
+                $script:State.LastLeftMove = $supCounts
                 $script:State.TurnActedLeft = $true
                 $script:State.PlaySeqCounter++; $script:State.LeftPlaySeq = $script:State.PlaySeqCounter
                 if ($script:State.HudLeftLocked -and $script:State.PrePlayHudLeftCount -gt $script:State.LeftCardCount) {
@@ -927,15 +1018,19 @@ function Update-OpponentPlayZone {
                     $script:State.LeftPlayHudSynced = $true
                 }
             }
-            $pmSup = [DouDizhuAI]::ParsePlayedCards($rawCounts)
-            if ($pmSup.IsValid) { $script:State.CurrentTableMove = $pmSup; $script:State.CurrentTableLeader = $ActorSeat }
-            if ($script:State.ActionHistory.Count -gt 0) {
-                $script:State.ActionHistory[$script:State.ActionHistory.Count - 1] = $rawCounts
-            } else {
-                $script:State.ActionHistory.Add($rawCounts)
+            $pmSup = [DouDizhuAI]::ParsePlayedCards($supCounts)
+            if ($pmSup.IsValid) {
+                $script:State.CurrentTableMove = $pmSup
+                $script:State.CurrentTableLeader = $ActorSeat
+                if ($wasPrevValid -and $script:State.ActionHistory.Count -gt 0) {
+                    $script:State.ActionHistory[$script:State.ActionHistory.Count - 1] = $supCounts
+                } else {
+                    $script:State.ActionHistory.Add($supCounts)
+                }
             }
             $remN = if ($isRight) { $script:State.RightCardCount } else { $script:State.LeftCardCount }
-            Add-PlayLog -Text "$icon 补全出牌：$(Format-MoveLogSummary -Counts15 $rawCounts) [剩$remN]" -AccentHex $col
+            $repTagS = if ($repSup.Repaired) { "·$($repSup.Reason)" } else { '' }
+            Add-PlayLog -Text "$icon 补全出牌：$(Format-MoveLogSummary -Counts15 $supCounts)$repTagS [剩$remN]" -AccentHex $col
             return $true
         }
     }
@@ -1190,9 +1285,10 @@ function Process-ScanResult {
         ($script:State.HandLocked -or $script:State.GamePhase -eq 'GAME_OVER' -or $script:State.BottomRecorded -or $script:State.LandlordLocked)) {
         $needNewGameReason = '🆕 检测到新开局发牌，进入夺权识别阶段'
     }
-    # Trigger 4: Waking up from GAME_OVER when new hand or bottom cards appear
+    # Trigger 4: Waking up from GAME_OVER when new hand (not empty/0-HUD) or NEW distinct bottom cards appear
     if ($needNewGameReason -eq '' -and $script:State.GamePhase -eq 'GAME_OVER') {
-        if (($hRanks.Count -ge 15 -and $script:State.PendHandCnt -ge 2) -or ($bRanks.Count -eq 3 -and $script:State.PendBottomCnt -ge 2)) {
+        if (($hRanks.Count -ge 15 -and $script:State.PendHandCnt -ge 2 -and $detM -ne 0) -or
+            ($bRanks.Count -eq 3 -and $script:State.PendBottomCnt -ge 2 -and $bSig -ne $script:State.BottomSigLocked)) {
             $needNewGameReason = '🆕 检测到新一局开始，自动恢复工作'
         }
     }
@@ -1205,7 +1301,7 @@ function Process-ScanResult {
         if ($detLL -ge 0) { Set-LandlordSeatInternal -Seat $detLL -Force $true }
         if ($detL -ge 0) { $script:State.LeftCardCount = $detL; $script:State.PrePlayHudLeftCount = $detL; $script:State.HudLeftLocked = $true }
         if ($detR -ge 0) { $script:State.RightCardCount = $detR; $script:State.PrePlayHudRightCount = $detR; $script:State.HudRightLocked = $true }
-        if ($detM -ge 0) { $script:State.LiveMyCount = $detM }
+        if ($detM -ge 0) { $script:State.LiveMyCount = $detM; $script:State.HudMyLocked = $true }
         if ($detTurn -ge 0) { $script:State.ActiveTurnSeat = $detTurn }
         if ($bRanks.Count -eq 0 -and (-not $ScanRes.HasAnyRoleBadge)) {
             $script:State.GamePhase = 'BIDDING'
@@ -1460,6 +1556,7 @@ function Process-ScanResult {
         }
     }
     if ($detM -ge 0 -and $script:State.PendHudMyCnt -ge 2) {
+        $script:State.HudMyLocked = $true
         if ($script:State.LiveMyCount -ne $detM) { $script:State.LiveMyCount = $detM; $changed = $true }
     }
 
@@ -1474,9 +1571,16 @@ function Process-ScanResult {
         }
     }
 
+    # HUD-Count Integrity Guard on LiveMyHand: when hand is already locked at the exact HUD card count,
+    # reject partial/glitched OCR counts (e.g. while pre-selecting/hovering cards) so win rate NEVER flickers!
     if ($hRanks.Count -gt 0 -and $script:State.PendHandCnt -ge 2) {
-        $script:State.LiveMyHand = $hRanks
-        if ($detM -lt 0) { $script:State.LiveMyCount = $hRanks.Count }
+        $hudMismatch = ($script:State.HandLocked -and $script:State.HudMyLocked -and $script:State.LiveMyCount -gt 0 -and
+                        $script:State.LiveMyHand.Count -eq $script:State.LiveMyCount -and
+                        $hRanks.Count -ne $script:State.LiveMyCount)
+        if (-not $hudMismatch) {
+            $script:State.LiveMyHand = $hRanks
+            if ($detM -lt 0) { $script:State.LiveMyCount = $hRanks.Count }
+        }
     }
 
     # 1. Auto-record Bottom 3 cards
@@ -1485,8 +1589,8 @@ function Process-ScanResult {
         $changed = $true
     }
 
-    # 2. Auto-lock My Hand once match starts (Bottom 3 face-up OR Landlord role badge locked — never blocked if Bottom3 is covered!)
-    $matchStarted = ($script:State.BottomRecorded -or $script:State.LandlordLocked -or $ScanRes.HasAnyRoleBadge)
+    # 2. Auto-lock My Hand once match starts (Bottom 3 face-up OR Landlord locked OR role badge + HUD >= 15)
+    $matchStarted = ($script:State.BottomRecorded -or $script:State.LandlordLocked -or ($ScanRes.HasAnyRoleBadge -and $detM -ge 15))
     if ((-not $script:State.HandLocked) -and $matchStarted -and $hRanks.Count -ge 15 -and $script:State.PendHandCnt -ge 2) {
         if ($hRanks.Count -eq 20) { Set-LandlordSeatInternal -Seat 0 -Force $true }
         Apply-BatchDeduction -CardRanks $hRanks -ActorSeat 0
@@ -1525,23 +1629,33 @@ function Process-ScanResult {
         }
     }
 
-    # 3. Track My Played cards
+    # 3. Track My Played cards (with bottom-3 fly-in guard + internal-gap repair + strict illegal-move quarantine!)
     if ($script:State.PendMyPlayCnt -ge 2 -and $mSig -ne $script:State.LastMyPlaySig) {
-        if ($mRanks.Count -gt 0) {
-            $mc15 = [DouDizhuAI]::RanksToCounts([string[]]$mRanks)
-            if (Test-IsBombOrRocket -Counts15 $mc15) { $script:State.BombsPlayed++ }
-            $script:State.ActionHistory.Add($mc15)
-            Mark-PlayedBottomCardsIfLandlord -CardRanks $mRanks -ActorSeat 0
+        $isBottomFlyIn = ($script:State.LandlordSeat -eq 0 -and $script:State.HudMyLocked -and $script:State.LiveMyCount -eq 20)
+        if ($mRanks.Count -gt 0 -and (-not $isBottomFlyIn)) {
+            $repMe = Repair-ObservedOpponentPlay -ActorSeat 0 -RawRanks $mRanks -HudDelta 0
+            $finalMeRanks = [string[]]$repMe.Ranks
+            $mc15 = [DouDizhuAI]::RanksToCounts($finalMeRanks)
             $pmMe = [DouDizhuAI]::ParsePlayedCards($mc15)
-            if ($pmMe.IsValid) { $script:State.CurrentTableMove = $pmMe; $script:State.CurrentTableLeader = 0 }
-            $script:State.TurnActedMe = $true
-            $script:State.PlaySeqCounter++; $script:State.MyPlaySeq = $script:State.PlaySeqCounter
-            $myN = if ($script:State.LiveMyCount -gt 0) { $script:State.LiveMyCount } else { $script:State.LiveMyHand.Count }
-            Add-PlayLog -Text "⬆ 我方出牌：$(Format-MoveLogSummary -Counts15 $mc15) [剩$myN]" -AccentHex '#6EE7B7'
-            $changed = $true
+            if ($pmMe.IsValid) {
+                if (Test-IsBombOrRocket -Counts15 $mc15) { $script:State.BombsPlayed++ }
+                $script:State.ActionHistory.Add($mc15)
+                Mark-PlayedBottomCardsIfLandlord -CardRanks $finalMeRanks -ActorSeat 0
+                $script:State.CurrentTableMove = $pmMe
+                $script:State.CurrentTableLeader = 0
+                $script:State.TurnActedMe = $true
+                $script:State.PlaySeqCounter++; $script:State.MyPlaySeq = $script:State.PlaySeqCounter
+                $myN = if ($script:State.LiveMyCount -gt 0) { $script:State.LiveMyCount } else { $script:State.LiveMyHand.Count }
+                $repMeTag = if ($repMe.Repaired) { "·$($repMe.Reason)" } else { '' }
+                Add-PlayLog -Text "⬆ 我方出牌：$(Format-MoveLogSummary -Counts15 $mc15)$repMeTag [剩$myN]" -AccentHex '#6EE7B7'
+                $script:State.LiveMyPlayRanks = $finalMeRanks
+                $script:State.LastMyPlaySig = $mSig
+                $changed = $true
+            }
+        } elseif ($mRanks.Count -eq 0) {
+            $script:State.LiveMyPlayRanks = @()
+            $script:State.LastMyPlaySig = ''
         }
-        $script:State.LiveMyPlayRanks = $mRanks
-        $script:State.LastMyPlaySig = $mSig
     }
 
     # 4. Left & Right Opponent Played Cards (dedup-safe against flicker)
@@ -1874,7 +1988,7 @@ $xamlString = @'
                             </StackPanel>
                             <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,10,0"
-                                            ToolTip="开启：截屏/录屏自动隐藏本窗口，可叠放在游戏上方且不遮挡识别&#x0a;关闭：截屏/录屏可见本窗口（已自动防自识别，但请勿盖住底牌或出牌区）">
+                                            ToolTip="设计初衷：防视觉自遮挡（常态推荐开启），抓屏可穿透本界面直接看牌，可任意叠放&#x0a;关闭后录屏/截图可见本窗口，但请将其拖到或缩放到不遮盖底牌、出牌区与手牌的位置">
                                     <TextBlock Text="防录屏" Foreground="#64748B" FontSize="9.5" VerticalAlignment="Center" Margin="0,0,4,0"/>
                                     <CheckBox x:Name="ChkAntiCapture" Style="{StaticResource ModernToggle}" IsChecked="True" VerticalAlignment="Center"/>
                                 </StackPanel>
@@ -2371,7 +2485,12 @@ $script:ScanTimer.Add_Tick({
         $workerErr = $null
         $res = $script:VisionWorker.TryTakeResult([ref]$workerErr)
         if (-not [string]::IsNullOrEmpty($workerErr)) {
-            Write-DiagLog -Level 'ERR' -Message "VisionWorker error: $workerErr"
+            if ($workerErr -ne $script:State.LastWorkerErrMsg) {
+                $script:State.LastWorkerErrMsg = $workerErr
+                Write-DiagLog -Level 'ERR' -Message "VisionWorker error: $workerErr"
+            }
+        } elseif ($null -ne $res) {
+            $script:State.LastWorkerErrMsg = ''
         }
         if ($null -ne $res) {
             $prevPhase = $script:State.GamePhase
@@ -2793,6 +2912,70 @@ if ($TestOnly) {
     }
     Write-Output "TEST_14_WINDOWCHROME_ALPHA_ASPECT_AND_ASYNC_WORKER: PASS (H: Col=$hCol < Norm=$hNorm < LogExp=$hExp | Alpha+WDA OK | AsyncWorker=$($gotRes.ElapsedMs)ms)"
 
+    # TEST 15: Pre-Select HUD-Count Stability Guard + Neural 99.5% Cap (Zero Fake 100.0% Fluctuation!)
+    if ([DouZeroEngine]::QToWinRatePct(1.25) -ne 99.5 -or [DouZeroEngine]::QToWinRatePct(-1.25) -ne 0.5) {
+        throw "TEST_15 QToWinRatePct must clamp neural estimates to [0.5, 99.5], got high=$([DouZeroEngine]::QToWinRatePct(1.25)) low=$([DouZeroEngine]::QToWinRatePct(-1.25))"
+    }
+    Reset-MatchState
+    $h7 = @('A','A','A','J','10','10','10')
+    $s7Ok = New-FakeScan -Bottom @('K','2','9') -Hand $h7 -LL 2 -HudL 10 -HudR 14 -HudM 7 -Turn 0
+    [void](Process-ScanResult -ScanRes $s7Ok); [void](Process-ScanResult -ScanRes $s7Ok)
+    # Lock hand manually (since 7 < 15 mid-game) then simulate pre-selecting 4 cards -> OCR temporarily returns only 4 cards while HudM is still 7!
+    $script:State.HandLocked = $true; $script:State.HudMyLocked = $true; $script:State.LiveMyCount = 7; $script:State.LiveMyHand = $h7
+    $s4Lift = New-FakeScan -Bottom @('K','2','9') -Hand @('J','10','10','10') -LL 2 -HudL 10 -HudR 14 -HudM 7 -Turn 0
+    [void](Process-ScanResult -ScanRes $s4Lift); [void](Process-ScanResult -ScanRes $s4Lift)
+    if ($script:State.LiveMyHand.Count -ne 7) {
+        throw "TEST_15 HUD-count guard failed: LiveMyHand shrunk to $($script:State.LiveMyHand.Count) while HudM=7!"
+    }
+    if ($null -ne $script:State.LastAdvice -and $script:State.LastAdvice.WinRatePct -ge 100.0) {
+        throw "TEST_15 produced fake 100.0% while 7 cards remained in hand!"
+    }
+    Write-Output "TEST_15_PRESELECT_GUARD_AND_995_CAP: PASS (LiveMyHand held steady at 7 cards during lift; neural WP capped at 99.5%)"
+
+    # TEST 16: Internal-Gap Straight/PairStraight Auto-Repair (K Q J 9 8 7 -> K Q J 10 9 8 7, J J 9 9 -> J J 10 10 9 9) + Illegal Quarantine + GameOver Guard
+    Reset-MatchState
+    # 16a: MyPlayed K Q J 9 8 7 -> repairs to K Q J 10 9 8 7 (顺子)
+    $sInit16 = New-FakeScan -Bottom @('3','4','5') -Hand @('BIG','2','2','A','K','Q','J','10','9','8','7','6','6','5','4','3','3') -LL 2 -HudL 17 -HudR 17 -HudM 17 -Turn 0
+    [void](Process-ScanResult -ScanRes $sInit16); [void](Process-ScanResult -ScanRes $sInit16)
+    $sMyStr = New-FakeScan -Bottom @('3','4','5') -Hand @('BIG','2','2','A','6','6','5','4','3','3') -MyPlay @('K','Q','J','9','8','7') -LL 2 -HudL 17 -HudR 17 -HudM 10 -Turn 2
+    [void](Process-ScanResult -ScanRes $sMyStr); [void](Process-ScanResult -ScanRes $sMyStr)
+    if (($script:State.LiveMyPlayRanks -join ' ') -ne 'K Q J 10 9 8 7') {
+        throw "TEST_16a MyPlayed K Q J 9 8 7 failed to repair to K Q J 10 9 8 7: got [$($script:State.LiveMyPlayRanks -join ' ')]"
+    }
+    # 16b: Left plays Q J 9 8 -> then superset K Q J 9 8 -> MUST repair to K Q J 10 9 8 & never pollute ActionHistory with invalid Q J 9 8!
+    Reset-MatchState
+    $script:State.CurrentTableMove = [DouDizhuAI]::ParsePlayedCards([DouDizhuAI]::RanksToCounts([string[]]@('8','7','6','5','4','3')))
+    $script:State.CurrentTableLeader = 0
+    [void](Update-OpponentPlayZone -ActorSeat 2 -NewRanks @('Q','J','9','8'))
+    if ($script:State.ActionHistory.Count -ne 0) { throw "TEST_16b invalid Q J 9 8 leaked into ActionHistory!" }
+    [void](Update-OpponentPlayZone -ActorSeat 2 -NewRanks @('K','Q','J','9','8'))
+    if (($script:State.LiveLeftRanks -join ' ') -ne 'K Q J 10 9 8' -or $script:State.ActionHistory.Count -ne 1) {
+        throw "TEST_16b superset K Q J 9 8 failed repair: Left=[$($script:State.LiveLeftRanks -join ' ')] Hist=$($script:State.ActionHistory.Count)"
+    }
+    # 16c: Pair-straight internal missing pair: J J 9 9 -> J J 10 10 9 9!
+    Reset-MatchState
+    $repPS = Repair-ObservedOpponentPlay -ActorSeat 2 -RawRanks @('J','J','9','9') -HudDelta 6
+    if (-not $repPS.Repaired -or ($repPS.Ranks -join ' ') -ne 'J J 10 10 9 9') {
+        throw "TEST_16c pair-straight J J 9 9 repair failed: got [$($repPS.Ranks -join ' ')]"
+    }
+    # 16d: GAME_OVER must NOT immediately re-wake on the SAME old lingering Bottom3!
+    Reset-MatchState
+    Set-BottomCardsAuto -CardRanks @('K','2','9')
+    Enter-GameOverState -Reason '我方已出完手牌'
+    $sLingering = New-FakeScan -Bottom @('K','2','9') -Hand @() -LL 2 -HudL 10 -HudR 14 -HudM 0 -Turn -1
+    [void](Process-ScanResult -ScanRes $sLingering); [void](Process-ScanResult -ScanRes $sLingering)
+    if ($script:State.GamePhase -ne 'GAME_OVER') {
+        throw "TEST_16d GAME_OVER falsely re-woke on identical lingering Bottom3!"
+    }
+    # 16e: Bottom-3 fly-in as Landlord (HudM=20) must NOT falsely log MyPlayed!
+    Reset-MatchState
+    $sLL20 = New-FakeScan -Bottom @('2','BIG','K') -Hand @('BIG','SML','2','2','2','2','K','K','Q','J','10','9','9','6','6','5','4','4','3','3') -MyPlay @('BIG') -LL 0 -HudL 17 -HudR 17 -HudM 20 -Turn -1
+    [void](Process-ScanResult -ScanRes $sLL20); [void](Process-ScanResult -ScanRes $sLL20)
+    if ($script:State.ActionHistory.Count -ne 0) {
+        throw "TEST_16e bottom-3 fly-in falsely logged MyPlayed while HudM=20!"
+    }
+    Write-Output "TEST_16_INTERNAL_GAP_QUARANTINE_AND_LIFECYCLE: PASS (KQJ987->KQJ10987 | KQJ98->KQJ1098 | JJ99->JJ101099 | GameOver & FlyIn guards OK)"
+
     Reset-MatchState
     Write-Output 'ALL_V6_TESTS_PASSED'
     exit 0
@@ -2804,7 +2987,7 @@ $script:UI['SliderOpacity'].Value = $script:State.OpacityVal
 $script:UI['TxtOpacityPct'].Text = "$([int][Math]::Round($script:State.OpacityVal * 100))%"
 $script:UI['ChkAntiCapture'].IsChecked = [bool]$script:State.AntiCapture
 $acTag = if ($script:State.AntiCapture) { '防录屏:开' } else { '防录屏:关' }
-Write-DiagLog -Level 'INFO' -Message "=== Session Start V6.2 | Target=$($script:State.TargetLabel) | AntiCapture=$($script:State.AntiCapture) | Opacity=$($script:State.OpacityVal) | Width=$($script:State.WindowWidth) | DouZeroLoaded=$($script:DouZero.IsLoaded) ==="
+Write-DiagLog -Level 'INFO' -Message "=== Session Start V6.3 | Target=$($script:State.TargetLabel) | AntiCapture=$($script:State.AntiCapture) | Opacity=$($script:State.OpacityVal) | Width=$($script:State.WindowWidth) | DouZeroLoaded=$($script:DouZero.IsLoaded) ==="
 Add-PlayLog -Text "🤖 环带斗牌求解器就绪 · [$($script:State.TargetLabel)] · $acTag" -AccentHex '#38BDF8'
 Update-UI
 Sync-WindowAspectHeight -TargetWidth ([double]$script:State.WindowWidth)

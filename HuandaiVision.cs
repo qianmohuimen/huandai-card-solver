@@ -284,13 +284,15 @@ public class HuandaiVisionEngine {
 
     private static int ClassifyInk(byte r, byte g, byte b, bool relaxedTableInk) {
         if (relaxedTableInk) {
-            // Table cards: recover anti-aliased thin strokes while avoiding gray ~138px card-edge seams fusing into K/A
-            if (r >= 140 && g <= 148 && (r - g) >= 45 && b >= 35) return 1;
+            // Table cards: recover anti-aliased thin strokes AND shadowed pink/magenta ink (e.g. right stroke of '10' under neighbor card shadow!)
+            if ((r >= 140 && g <= 148 && (r - g) >= 45 && b >= 35) ||
+                (r >= 92 && g <= 95 && (r - g) >= 45 && (b - g) >= 12)) return 1;
             if (r <= 128 && g <= 128 && b <= 128 && (Math.Max(r, Math.Max(g, b)) - Math.Min(r, Math.Min(g, b))) <= 40) return 2;
             return 0;
         }
-        // Pink-magenta suit/rank
-        if (r >= 142 && g <= 130 && (r - g) >= 60 && b >= 38) return 1;
+        // Pink-magenta suit/rank (including shadowed right edge of overlapped '10')
+        if ((r >= 142 && g <= 130 && (r - g) >= 60 && b >= 38) ||
+            (r >= 92 && g <= 95 && (r - g) >= 48 && (b - g) >= 12)) return 1;
         // Charcoal-black suit/rank
         if (r <= 118 && g <= 118 && b <= 118 && (Math.Max(r, Math.Max(g, b)) - Math.Min(r, Math.Min(g, b))) <= 40) return 2;
         return 0;
@@ -1044,15 +1046,17 @@ public class HuandaiVisionEngine {
             if (used.Contains(i)) continue;
             var c = comps[i];
             if (c.H < minRankH || c.H > maxRankH) continue;
-            if (c.Fill > 0.56) continue;
+            double ar = (double)c.W / c.H;
+            // Thin vertical '1' in '10' naturally has higher solid fill (0.57-0.76) at small table-card sizes!
+            if (c.Fill > ((ar <= 0.40) ? 0.78 : 0.56)) continue;
 
             string bestR = null;
             double bestS = 0;
-            double ar = (double)c.W / c.H;
             foreach (var kv in Templates) {
                 if (kv.Key == "1" && ar > 0.58) continue;
                 if (kv.Key == "J" && (ar < 0.34 || c.W < 7)) continue;
-                if (kv.Key != "1" && kv.Key != "J" && ar < 0.42) continue;
+                if (kv.Key == "0" && ar < 0.34) continue;
+                if (kv.Key != "1" && kv.Key != "J" && kv.Key != "0" && ar < 0.42) continue;
                 double s = requireCardBody ? CompareBitsDeskew(c.Bits, kv.Value, c.Fill) : CompareBits(c.Bits, kv.Value);
                 if (s > bestS) { bestS = s; bestR = kv.Key; }
             }
@@ -1092,8 +1096,8 @@ public class HuandaiVisionEngine {
                 var nc = comps[nxt.Item1];
                 int gap = nc.X0 - cc.X1;
                 if (nxt.Item2 == "0" && nc.Color == cc.Color &&
-                    Math.Abs(nc.Y0 - cc.Y0) <= Math.Max(6, cc.H * 0.25) &&
-                    gap >= -2 && gap <= cc.H * 0.42) {
+                    Math.Abs(nc.Y0 - cc.Y0) <= Math.Max(6, cc.H * 0.28) &&
+                    gap >= -2 && gap <= cc.H * 0.48) {
                     results.Add(new CardMatch {
                         Rank = "10",
                         Score = Math.Min(cur.Item3, nxt.Item3),
@@ -1112,7 +1116,7 @@ public class HuandaiVisionEngine {
             });
         }
 
-        // Single-row Y-band alignment filter (drops false positives on lower card-art / borders)
+        // Single-row Y-band alignment filter (keeps BOTH lifted pre-selected cards AND unselected base-row cards even when >50% are selected!)
         if (!allowMultiRow && results.Count >= 3) {
             var ys = new List<int>();
             var hs = new List<int>();
@@ -1123,8 +1127,9 @@ public class HuandaiVisionEngine {
                 ys.Sort(); hs.Sort();
                 int medY = ys[ys.Count / 2];
                 int medH = hs[hs.Count / 2];
+                // Pre-selected card lift is ~0.54*medH; allowing 0.90*medH below and 1.15*medH above keeps 100% of both rows while dropping lower suit-art noise!
                 results.RemoveAll(r => r.Rank != "BIG" && r.Rank != "SML" &&
-                    (r.Y - medY > Math.Max(14, (int)(medH * 0.42)) || medY - r.Y > Math.Max(22, (int)(medH * 1.25))));
+                    (r.Y - medY > Math.Max(26, (int)(medH * 0.90)) || medY - r.Y > Math.Max(26, (int)(medH * 1.15))));
             }
         }
 
@@ -1404,6 +1409,8 @@ public class AsyncVisionWorker : IDisposable {
                 }
             } catch (Exception ex) {
                 lock (_resLock) { _lastError = ex.Message; }
+                Thread.Sleep(220);
+                continue;
             }
             int remain = interval - (int)sw.ElapsedMilliseconds;
             Thread.Sleep(remain > 8 ? remain : 8);

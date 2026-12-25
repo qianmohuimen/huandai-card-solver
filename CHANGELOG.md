@@ -2,24 +2,32 @@
 
 All notable changes to **环带斗牌求解器 (Huandai Card Solver)** are documented in this file.
 
+## [v6.3.0] - 2026-12-25
+### Fixed
+- **Pre-Selecting / Lifted Hand Card Jitter**: Fixed asymmetric Y-band filter in `HuandaiVision.cs` that previously dropped unselected base-row cards whenever `>= 50%` of cards were pre-selected/lifted, and added a **HUD-Count Integrity Guard** on `LiveMyHand` so hovering or toggling cards never causes missing cards or fluctuating win rates.
+- **Table `10` Recognition Under Neighbor Card Shadow**: Enabled shadowed pink/magenta ink recovery (`r >= 92` with strong magenta chroma) and thin-vertical `1` fill tolerance (`<= 0.78` for `AR <= 0.40`), fixing dropped `10`s on played straights and pair-straights (e.g., `K Q J 10 9 8 7`, `J J 10 10 9 9`).
+- **Internal-Gap Straight & Pair-Straight Auto-Repair + Illegal Move Quarantine**: Automatically repairs unambiguous internal 1-rank gaps (`K Q J 9 8 7 → K Q J 10 9 8 7`, `K Q J 9 8 → K Q J 10 9 8`, `J J 9 9 → J J 10 10 9 9`) across both opponent and own plays (including animation supersets), and strictly quarantines un-repaired illegal plays so they never pollute `ActionHistory` or neural inference.
+- **Fake `100.0%` → Lower Win-Rate Drops**: Clamped raw DouZero neural estimates in `QToWinRatePct` to `[0.5%, 99.5%]`, reserving strict `100.0%` / `0.0%` exclusively for mathematically proven deterministic endgames; eliminated false 1-move wins caused by pre-select hand drops.
+- **Lifecycle Polish**: Ignored Landlord bottom-3 fly-in animation (`HudM == 20`) from triggering fake `MyPlayed`, prevented `GAME_OVER` from immediately re-waking on the same lingering bottom cards, prevented deal-animation false hand locks, and deduplicated transient desktop-switch `句柄无效` worker errors.
+
+### Docs
+- Clarified PC-only + Windowed/Borderless 16:9 display requirements and the true anti-self-occlusion design purpose of the `防录屏` toggle in `README.md` and UI tooltip.
+
 ## [v6.2.0] - 2026-12-24
 ### Added
 - **Dedicated Background Vision Worker (`AsyncVisionWorker`)**: Decoupled 80–120ms screen capture & OCR from the WPF UI thread (`BelowNormal` priority), eliminating drag and click stutter.
 - **Native `WindowChrome` Free Proportional Resizing**: Drag any edge or corner (`380px–1400px`) with native Win32 `WM_SIZING` aspect-ratio locking, Win11 native rounded corners (`DWMWA_WINDOW_CORNER_PREFERENCE`), hardware DWM uniform translucency (`LWA_ALPHA`), and persistent `WindowWidth` in `config.json`.
-- **Anti-Capture Toggle (`防录屏`)**: Live toggle between `WDA_EXCLUDEFROMCAPTURE` (hidden from screenshots/OBS, zero self-occlusion) and `WDA_NONE` (visible in screenshots/OBS with automatic self-occlusion masking in `CaptureAndScan`).
+- **Anti-Capture Toggle (`防录屏`)**: Live toggle between `WDA_EXCLUDEFROMCAPTURE` and `WDA_NONE` with automatic self-occlusion masking.
 - **Lightweight Rotating Runtime Diagnostic Logs**: Change-only state traces, play logs, and exception capture under `logs/session-YYYYMMDD.log` with 5-day retention and 3 MB rotation.
-- **Play-Without-Bottom3 Support**: Automatically locks initial 17/20-card hand and enters `PLAYING` as soon as role badges or bottom cards appear (no longer blocked if bottom cards are occluded).
-- **14 Automated Test Suites (`-TestOnly`)** covering legality fuzzing, endgame bounds, dual-constraint repair, Bayesian bidding, anti-capture toggle, and native `WindowChrome` + async worker verification.
+- **Play-Without-Bottom3 Support**: Automatically locks initial 17/20-card hand as soon as role badges or bottom cards appear.
 
 ## [v6.0.0] - 2026-12-24
 ### Added
-- **Clockwise 2-Bid Bidding Phase Recognition & Bayesian Conditional Advisor**: Detects roulette starting-bidder yellow flag (`▼⚑/◀⚑/▶⚑`) and Left/Right `抢夺上位` / `放弃` bubbles; computes posterior-weighted Landlord vs Farmer win rates and bid-lock probability (`二次锁死必成` / `两家皆弃必成` / `拥终审权` / `约XX%抢成`).
-- **Dual-Constraint Opponent Play Self-Repair**: Combines Dou Dizhu beat legality and HUD card-count delta to auto-repair 1-card pair/triple/bomb/unique-straight misses.
-- **Urgent Orange-Red Countdown Timer Support** (`<= 3s`) and persistent capture `Bitmap` buffer reuse.
+- **Clockwise 2-Bid Bidding Phase Recognition & Bayesian Conditional Advisor** and **Dual-Constraint Opponent Play Self-Repair**, plus urgent orange-red countdown timer support.
 
 ## [v5.0.0] - 2026-12-24
 ### Added
-- Streamlined UI renamed to `环带斗牌求解器`, sleek `ModernSlider`, 2-line scrollable lyric play log, 3-way turn-timer ring detection, `无牌可出` hard banner guard, automatic `GAME_OVER` idle and 4-trigger auto new-game reset, and `Endfield` window client-rect auto-lock.
+- Streamlined UI renamed to `环带斗牌求解器`, sleek `ModernSlider`, 2-line scrollable lyric play log, 3-way turn-timer ring detection, `无牌可出` hard banner guard, automatic `GAME_OVER` idle and 4-trigger auto new-game reset.
 
 ## [v4.0.0] - 2026-12-23
 ### Fixed
