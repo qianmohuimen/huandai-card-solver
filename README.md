@@ -1,11 +1,11 @@
 # 环带斗牌求解器 (Huandai Card Solver)
 
-[![Version](https://img.shields.io/badge/version-v6.3.0-38BDF8.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v6.4.1-38BDF8.svg)](CHANGELOG.md)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%2F%2011%20PC-0EA5E9.svg)](#系统与画面要求必读)
-[![Dependencies](https://img.shields.io/badge/dependencies-Zero%20(Native%20Win%20PS%20%2B%20C%23)-10B981.svg)](#快速开始)
+[![Dependencies](https://img.shields.io/badge/dependencies-Zero%20(Single--File%20EXE)-10B981.svg)](#快速开始)
 [![License](https://img.shields.io/badge/license-MIT-F59E0B.svg)](LICENSE)
 
-面向《明日方舟：终末地》内置小游戏「环带斗牌」的**零依赖、纯本地离线 AI 求解与记牌悬浮工具**。内置纯 C# ONNX 推理引擎，直接加载开源斗地主强化学习模型 **DouZero-WP（ICML 2021）**，无需安装 Python、PyTorch 或 ONNX Runtime，解压双击即可运行。
+面向《明日方舟：终末地》内置小游戏「环带斗牌」的**单文件、零依赖、纯本地离线 AI 求解与记牌悬浮工具**。内置纯 C# ONNX 推理引擎，直接打包开源斗地主强化学习模型 **DouZero-WP（ICML 2021）**，无需安装 Python、PyTorch、ONNX Runtime 或任何运行库，**下载单个 `.exe` 放到桌面双击即可运行**。
 
 > **免责与安全声明**
 > - 本项目仅供**开源技术研究与本地训练模式陪练参考**，与游戏官方无任何关联。
@@ -57,12 +57,27 @@
 
 ## 快速开始
 
-1. 从右侧 **[Releases](../../releases)** 下载最新 `huandai-card-solver-v6.3.0-win64.zip` 并完整解压到任意目录；
-2. 将游戏设为 **16:9 窗口模式或无边框窗口模式**；
-3. **推荐（无黑框）**：双击 `启动环带斗牌求解器.vbs`（备用：`启动环带斗牌求解器.bat`）；
+### 方式一：单文件绿色版（推荐）
+
+1. 从右侧 **[Releases](../../releases)** 下载单个文件 **`HuandaiCardSolver-v6.4.1-win64.exe`**（约 16.3 MB，已内嵌全部模型与图标，无需解压、无需附带任何文件夹）；
+2. 直接放到桌面或任意位置（可随意重命名为 `环带斗牌求解器.exe`），将游戏设为 **16:9 窗口模式或无边框窗口模式**；
+3. 双击该 `.exe` 即可无黑框秒启（再次双击会自动唤起已打开的悬浮窗，不会重复多开）；
 4. 拖动顶部标题栏移动位置，拖动四边/四角自由等比缩放；常态保持底部 `防录屏` 开启即可随意叠放。
 
-> **防误报说明**：首次在部分电脑上运行 `.vbs` / `.ps1` 脚本时，Windows Defender 或安全软件可能会提示未知发布者。本项目全部代码均为**明文可读源码**（不含任何闭源 `.exe`），你可以随时打开 `.ps1` / `.cs` 文件审阅后再放行。
+> - **桌面零杂物**：独立单文件模式下，配置文件（`config.json`）与诊断日志（`logs/`）默认自动存放在 `%LocalAppData%\HuandaiCardSolver\`，不会在桌面生成多余文件；如需绿色便携模式，传入 `--portable` 参数或在同目录放置 `config.json` 即可。
+> - **SmartScreen / 防误报说明**：本 `.exe` 未购买商业代码签名证书，首次从网页下载运行时 Windows SmartScreen 可能会提示“未知发布者”，点击「更多信息 → 仍要运行」即可。若更倾向完全自查自编译，可使用下方方式二，3 秒钟从明文源码自行编译出完全一致的单文件 `.exe`。
+
+### 方式二：从源码直接运行或自行编译 EXE
+
+本仓库全部源码完全透明，且编译**无需安装 Visual Studio 或 .NET SDK**（仅调用 Windows 10/11 自带的 .NET Framework 4.x `csc.exe`）：
+
+```powershell
+# 一键编译出单文件 dist\环带斗牌求解器.exe
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-exe.ps1
+
+# 或免编译直接从源码运行
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\run-from-source.ps1
+```
 
 ---
 
@@ -70,16 +85,21 @@
 
 ```text
 huandai-card-solver/
-├── 启动环带斗牌求解器.vbs   # 无黑框启动入口（推荐）
-├── 启动环带斗牌求解器.bat   # 命令行备用启动入口
-├── huandai-helper.ps1       # WPF 悬浮窗界面、状态机、日志与 16 项自动化测试
-├── HuandaiVision.cs         # 后台抓屏线程、牌面/HUD/夺权视觉识别、原生窗口缩放与防遮挡
-├── DouDizhuAI.cs            # 顺时针斗地主规则引擎、合法性校验、终局判定与 PIMC 兜底
-├── DouZeroPure.cs           # 零依赖纯 C# ONNX 解析与 DouZero-WP 推理引擎
-├── models/                  # DouZero-WP 预训练权重（约 17 MB，离线内置）
+├── src/
+│   ├── Program.cs               # 单文件 EXE 原生宿主（免解压内存直读模型、无黑框、单实例互斥）
+│   ├── huandai-helper.ps1       # WPF 悬浮窗界面、状态机、日志与 16 项自动化测试
+│   ├── HuandaiVision.cs         # 后台抓屏线程、牌面/HUD/夺权视觉识别、原生窗口缩放与防遮挡
+│   ├── DouDizhuAI.cs            # 顺时针斗地主规则引擎、合法性校验、终局判定与 PIMC 兜底
+│   ├── DouZeroPure.cs           # 零依赖纯 C# ONNX 解析与 DouZero-WP 推理引擎（支持文件/内存流直读）
+│   ├── app.ico                  # 专属多尺寸程序图标（16–256px）
+│   └── app.manifest             # PerMonitorV2 DPI 与无管理员权限清单（asInvoker）
+├── models/                      # DouZero-WP 预训练权重（编译时自动 GZip 内嵌进 EXE）
 │   ├── landlord.onnx
 │   ├── landlord_up.onnx
 │   └── landlord_down.onnx
+├── scripts/
+│   ├── build-exe.ps1            # 一键零依赖编译单文件 EXE
+│   └── run-from-source.ps1      # 开发者源码直跑与测试入口
 ├── README.md
 ├── CHANGELOG.md
 ├── LICENSE
@@ -90,17 +110,21 @@ huandai-card-solver/
 
 ## 运行自动化测试
 
-项目内置 **16 套**端到端自动化回归测试：
+项目内置 **16 套**端到端自动化回归测试，支持单文件 EXE 与源码双模式验证：
 
 ```powershell
-powershell.exe -STA -NoProfile -ExecutionPolicy Bypass -File .\huandai-helper.ps1 -TestOnly
+# 测试单文件 EXE
+.\dist\环带斗牌求解器.exe -TestOnly
+
+# 或测试源码
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\run-from-source.ps1 -TestOnly
 ```
 
 若要额外运行本地实机截图回归测试，将无损截图目录设为环境变量即可：
 
 ```powershell
 $env:HUANDAI_TEST_SHOTS = "你的本地截图目录"
-powershell.exe -STA -NoProfile -ExecutionPolicy Bypass -File .\huandai-helper.ps1 -TestOnly
+.\dist\环带斗牌求解器.exe -TestOnly
 ```
 
 ---

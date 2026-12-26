@@ -21,11 +21,21 @@ Add-Type -AssemblyName System.Windows.Forms
 # - 全自动终局停机 & 新局自动重置 + 歌词式 2 行滚动出牌日志（可滚轮/展开回溯）
 # ============================================================
 
-Add-Type -Path @(
-    (Join-Path $PSScriptRoot 'HuandaiVision.cs'),
-    (Join-Path $PSScriptRoot 'DouDizhuAI.cs'),
-    (Join-Path $PSScriptRoot 'DouZeroPure.cs')
-) -ReferencedAssemblies @('System.Drawing', 'System.Core', 'PresentationCore', 'WindowsBase')
+$script:IsStandaloneExe = ($null -ne ('HuandaiAppHost' -as [type]))
+$script:SourceDir = if ($PSScriptRoot) { $PSScriptRoot } else { [AppDomain]::CurrentDomain.BaseDirectory.TrimEnd('\') }
+$script:ProjectRoot = if (-not $script:IsStandaloneExe -and (Split-Path $script:SourceDir -Leaf) -eq 'src') {
+    Split-Path $script:SourceDir -Parent
+} else {
+    $script:SourceDir
+}
+
+if ($null -eq ('HuandaiVisionEngine' -as [type])) {
+    Add-Type -Path @(
+        (Join-Path $script:SourceDir 'HuandaiVision.cs'),
+        (Join-Path $script:SourceDir 'DouDizhuAI.cs'),
+        (Join-Path $script:SourceDir 'DouZeroPure.cs')
+    ) -ReferencedAssemblies @('System.Drawing', 'System.Core', 'PresentationCore', 'WindowsBase')
+}
 
 if (-not $TestOnly) {
     [NativeOverlayHelper]::EnableDpiAwareness()
@@ -33,9 +43,28 @@ if (-not $TestOnly) {
 
 $script:Vision = New-Object HuandaiVisionEngine
 $script:VisionWorker = New-Object AsyncVisionWorker $script:Vision
-$script:DouZero = New-Object DouZeroEngine (Join-Path $PSScriptRoot 'models')
+if ($script:IsStandaloneExe) {
+    $script:DouZero = [DouZeroEngine]::FromEmbeddedResources()
+} else {
+    $modelDir = Join-Path $script:ProjectRoot 'models'
+    if (-not (Test-Path $modelDir)) { $modelDir = Join-Path $script:SourceDir 'models' }
+    $script:DouZero = New-Object DouZeroEngine $modelDir
+}
 $script:Ranks = @('大', '小', '2', 'A', 'K', 'Q', 'J', '10', '9', '8', '7', '6', '5', '4', '3')
-$script:ConfigFile = Join-Path $PSScriptRoot 'config.json'
+
+# Keep desktop spotless when running as a standalone single-file EXE:
+# store config.json & logs under %LocalAppData%\HuandaiCardSolver unless portable mode is active.
+$script:DataDir = $script:ProjectRoot
+if ($script:IsStandaloneExe) {
+    $portableCfg = Join-Path $script:ProjectRoot 'config.json'
+    if (-not (Test-Path $portableCfg) -and $env:HUANDAI_PORTABLE -ne '1') {
+        $localApp = [Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+        if (-not [string]::IsNullOrWhiteSpace($localApp)) {
+            $script:DataDir = Join-Path $localApp 'HuandaiCardSolver'
+        }
+    }
+}
+$script:ConfigFile = Join-Path $script:DataDir 'config.json'
 
 function Convert-VisionRank {
     param([string]$VRank)
@@ -266,7 +295,7 @@ $script:State = @{
 # ============================================================
 # Lightweight Rotating Runtime Diagnostic Logger (logs\session-YYYYMMDD.log)
 # ============================================================
-$script:LogDir = Join-Path $PSScriptRoot 'logs'
+$script:LogDir = Join-Path $script:DataDir 'logs'
 $script:LogInitialized = $false
 
 function Write-DiagLog {
@@ -481,6 +510,10 @@ function Save-AppConfig {
             WindowWidth = [Math]::Round([double]$script:State.WindowWidth, 1)
         }
         $json = $payload | ConvertTo-Json -Depth 2
+        $cfgDir = Split-Path $script:ConfigFile -Parent
+        if (-not [string]::IsNullOrWhiteSpace($cfgDir) -and -not (Test-Path $cfgDir)) {
+            [void](New-Item -ItemType Directory -Path $cfgDir -Force)
+        }
         [System.IO.File]::WriteAllText($script:ConfigFile, $json, [System.Text.UTF8Encoding]::new($false))
     } catch {}
 }
@@ -2050,6 +2083,12 @@ $xamlString = @'
 [xml]$xamlXml = $xamlString
 $xmlReader = New-Object System.Xml.XmlNodeReader $xamlXml
 $script:Window = [System.Windows.Markup.XamlReader]::Load($xmlReader)
+if ($script:IsStandaloneExe) {
+    try {
+        $winIcon = [HuandaiAppHost]::LoadWindowIcon()
+        if ($null -ne $winIcon) { $script:Window.Icon = $winIcon }
+    } catch {}
+}
 
 $script:UI = @{}
 $names = @(
@@ -2674,7 +2713,7 @@ if ($TestOnly) {
     Write-Output "TEST_8_FUZZ_50_LEGALITY: PASS (0 illegal moves)"
 
     # TEST 9: Real Lossless Game Screenshots Regression (set env HUANDAI_TEST_SHOTS or place PNGs in .\test-shots)
-    $shotDir = if (-not [string]::IsNullOrWhiteSpace($env:HUANDAI_TEST_SHOTS)) { $env:HUANDAI_TEST_SHOTS } else { Join-Path $PSScriptRoot 'test-shots' }
+    $shotDir = if (-not [string]::IsNullOrWhiteSpace($env:HUANDAI_TEST_SHOTS)) { $env:HUANDAI_TEST_SHOTS } else { Join-Path $script:ProjectRoot 'test-shots' }
     if (Test-Path $shotDir) {
         $expectedShots = @(
             @{ File='屏幕截图 2026-12-23 160903.png'; Turn=0;  NoPlay=$false; Badge=$true;  LL=0;  L=17; R=17; M=20; Hand=20; LCnt=0; RCnt=0; StartBid=-1; LBid=0; RBid=0; RPass=$false },
@@ -2987,7 +3026,7 @@ $script:UI['SliderOpacity'].Value = $script:State.OpacityVal
 $script:UI['TxtOpacityPct'].Text = "$([int][Math]::Round($script:State.OpacityVal * 100))%"
 $script:UI['ChkAntiCapture'].IsChecked = [bool]$script:State.AntiCapture
 $acTag = if ($script:State.AntiCapture) { '防录屏:开' } else { '防录屏:关' }
-Write-DiagLog -Level 'INFO' -Message "=== Session Start V6.3 | Target=$($script:State.TargetLabel) | AntiCapture=$($script:State.AntiCapture) | Opacity=$($script:State.OpacityVal) | Width=$($script:State.WindowWidth) | DouZeroLoaded=$($script:DouZero.IsLoaded) ==="
+Write-DiagLog -Level 'INFO' -Message "=== Session Start V6.4.1 | Target=$($script:State.TargetLabel) | AntiCapture=$($script:State.AntiCapture) | Opacity=$($script:State.OpacityVal) | Width=$($script:State.WindowWidth) | DouZeroLoaded=$($script:DouZero.IsLoaded) ==="
 Add-PlayLog -Text "🤖 环带斗牌求解器就绪 · [$($script:State.TargetLabel)] · $acTag" -AccentHex '#38BDF8'
 Update-UI
 Sync-WindowAspectHeight -TargetWidth ([double]$script:State.WindowWidth)

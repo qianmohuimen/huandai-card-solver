@@ -1,7 +1,9 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
+using System.Reflection;
 using System.Text;
 using System.Threading.Tasks;
 
@@ -96,7 +98,14 @@ public class DouZeroPureNet {
     }
 
     public DouZeroPureNet(string onnxPath) {
-        byte[] data = File.ReadAllBytes(onnxPath);
+        LoadFromBytes(File.ReadAllBytes(onnxPath), onnxPath);
+    }
+
+    public DouZeroPureNet(byte[] data, string sourceLabel = "<memory>") {
+        LoadFromBytes(data, sourceLabel);
+    }
+
+    private void LoadFromBytes(byte[] data, string sourceLabel) {
         var inits = new Dictionary<string, Tuple<long[], float[]>>();
 
         int pos = 0;
@@ -129,13 +138,13 @@ public class DouZeroPureNet {
             else if (d.Length == 2 && d[0] == 1 && d[1] == 1024) _lstmB = kv.Value.Item2;
         }
         if (_lstmW == null || _lstmR == null || _lstmB == null)
-            throw new InvalidDataException("LSTM weights not found in " + onnxPath);
+            throw new InvalidDataException("LSTM weights not found in " + sourceLabel);
 
         for (int i = 0; i < 6; i++) {
             string wk = "base.dense" + (i + 1) + ".weight";
             string bk = "base.dense" + (i + 1) + ".bias";
             if (!inits.ContainsKey(wk) || !inits.ContainsKey(bk))
-                throw new InvalidDataException("Missing dense layer " + (i + 1) + " in " + onnxPath);
+                throw new InvalidDataException("Missing dense layer " + (i + 1) + " in " + sourceLabel);
             var wtup = inits[wk];
             _outDim[i] = (int)wtup.Item1[0];
             _inDim[i] = (int)wtup.Item1[1];
@@ -256,6 +265,54 @@ public class DouZeroEngine {
     private DouZeroPureNet _downNet;
     public bool IsLoaded { get; private set; }
     public string LoadError { get; private set; }
+
+    private DouZeroEngine() {}
+
+    private static byte[] ReadEmbeddedModelBytes(Assembly asm, string baseName) {
+        string gzName = baseName + ".gz";
+        using (Stream gzStream = asm.GetManifestResourceStream(gzName)) {
+            if (gzStream != null) {
+                using (var gzip = new GZipStream(gzStream, CompressionMode.Decompress))
+                using (var ms = new MemoryStream()) {
+                    gzip.CopyTo(ms);
+                    return ms.ToArray();
+                }
+            }
+        }
+        using (Stream rawStream = asm.GetManifestResourceStream(baseName)) {
+            if (rawStream != null) {
+                using (var ms = new MemoryStream()) {
+                    rawStream.CopyTo(ms);
+                    return ms.ToArray();
+                }
+            }
+        }
+        return null;
+    }
+
+    public static DouZeroEngine FromEmbeddedResources(Assembly asm = null) {
+        var eng = new DouZeroEngine();
+        try {
+            if (asm == null) asm = Assembly.GetExecutingAssembly();
+            byte[] bL = ReadEmbeddedModelBytes(asm, "landlord.onnx");
+            byte[] bU = ReadEmbeddedModelBytes(asm, "landlord_up.onnx");
+            byte[] bD = ReadEmbeddedModelBytes(asm, "landlord_down.onnx");
+            if (bL == null || bU == null || bD == null) {
+                eng.LoadError = "Missing embedded DouZero ONNX resources";
+                eng.IsLoaded = false;
+                return eng;
+            }
+            eng._landlordNet = new DouZeroPureNet(bL, "embedded:landlord.onnx");
+            eng._upNet = new DouZeroPureNet(bU, "embedded:landlord_up.onnx");
+            eng._downNet = new DouZeroPureNet(bD, "embedded:landlord_down.onnx");
+            eng.IsLoaded = true;
+            eng.LoadError = "";
+        } catch (Exception ex) {
+            eng.IsLoaded = false;
+            eng.LoadError = ex.Message;
+        }
+        return eng;
+    }
 
     public DouZeroEngine(string modelDir) {
         try {

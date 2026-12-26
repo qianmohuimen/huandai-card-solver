@@ -2,6 +2,15 @@
 
 All notable changes to **环带斗牌求解器 (Huandai Card Solver)** are documented in this file.
 
+## [v6.4.1] - 2026-12-26
+### Added
+- **Standalone Single-File Windows EXE (`环带斗牌求解器.exe`, ~16.3 MB)**: Compiled natively with Windows built-in .NET Framework 4.x `csc.exe` (`scripts/build-exe.ps1`), embedding all three C# engines, WPF script, custom multi-size icon (`src/app.ico`), PerMonitorV2 DPI manifest (`asInvoker`), and GZip-compressed DouZero ONNX weights directly into a single clickable executable—zero external dependencies, zero temp-file extraction, zero console flash.
+- **In-Memory ONNX Model Loading (`DouZeroEngine.FromEmbeddedResources`)**: Decompresses and parses the three DouZero-WP models directly from assembly memory streams, eliminating runtime `Add-Type` compilation delay for instant launch.
+- **Clean Desktop & Single-Instance Protection**: Stores `config.json` and `logs/` under `%LocalAppData%\HuandaiCardSolver\` in standalone EXE mode (keeping Desktop spotless, with optional `--portable` override), and prevents duplicate overlays via a named mutex that restores the existing window.
+
+### Changed
+- **Clean Repository Layout**: Reorganized source files into `src/` and build/dev scripts into `scripts/`, replacing legacy `.bat`/`.vbs` launchers with `scripts/build-exe.ps1` and `scripts/run-from-source.ps1`.
+
 ## [v6.3.0] - 2026-12-25
 ### Fixed
 - **Pre-Selecting / Lifted Hand Card Jitter**: Fixed asymmetric Y-band filter in `HuandaiVision.cs` that previously dropped unselected base-row cards whenever `>= 50%` of cards were pre-selected/lifted, and added a **HUD-Count Integrity Guard** on `LiveMyHand` so hovering or toggling cards never causes missing cards or fluctuating win rates.

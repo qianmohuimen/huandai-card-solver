@@ -12,6 +12,7 @@ test-shots/
 
 # Build / release archives
 dist/
+*.exe
 *.zip
 *.7z
 
