@@ -331,6 +331,93 @@ function Write-DiagLog {
     } catch {}
 }
 
+function ConvertTo-SanitizedDiagText {
+    param([string]$Text)
+    if ([string]::IsNullOrEmpty($Text)) { return '' }
+    $out = $Text
+    try {
+        $uProfile = [Environment]::GetFolderPath([Environment+SpecialFolder]::UserProfile)
+        if (-not [string]::IsNullOrWhiteSpace($uProfile)) {
+            $out = $out.Replace($uProfile, 'C:\Users\<USER>')
+        }
+        $out = [System.Text.RegularExpressions.Regex]::Replace($out, '(?i)([A-Z]:\\Users\\)[^\\/\r\n"''<>|]+', '$1<USER>')
+        $uName = [Environment]::UserName
+        if (-not [string]::IsNullOrWhiteSpace($uName) -and $uName.Length -ge 2) {
+            $out = $out.Replace($uName, '<USER>')
+        }
+    } catch {}
+    return $out
+}
+
+function Export-DiagnosticReport {
+    param([string]$OutPath = '')
+    $now = Get-Date
+    if ([string]::IsNullOrWhiteSpace($OutPath)) {
+        $desk = [Environment]::GetFolderPath([Environment+SpecialFolder]::DesktopDirectory)
+        if ([string]::IsNullOrWhiteSpace($desk) -or (-not (Test-Path $desk))) { $desk = $script:DataDir }
+        $OutPath = Join-Path $desk ("环带斗牌求解器-诊断报告-{0}.txt" -f $now.ToString('yyyyMMdd-HHmmss'))
+    }
+
+    $cr = $script:State.CaptureRect
+    $aspect = if ($cr.Height -gt 0) { [Math]::Round($cr.Width / [double]$cr.Height, 4) } else { 0 }
+    $aspectHint = if ($aspect -ge 1.74 -and $aspect -le 1.81) { '标准 16:9 (OK)' } elseif ($aspect -gt 0) { '非 16:9 比例 (可能影响识别精度，建议改为 16:9 窗口模式)' } else { '未知' }
+    $dpiScale = try { Get-WindowDpiScale } catch { 1.0 }
+    $scr = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.AppendLine('================================================================')
+    [void]$sb.AppendLine('环带斗牌求解器 (Huandai Card Solver) · 脱敏诊断报告')
+    [void]$sb.AppendLine('================================================================')
+    [void]$sb.AppendLine('【如何反馈问题】')
+    [void]$sb.AppendLine('1. 打开 GitHub Issues 页面：https://github.com/qianmohuimen/huandai-card-solver/issues/new')
+    [void]$sb.AppendLine('2. 简要写明遇到的问题（例如：哪一步漏牌/误判/报错），然后将本 .txt 文件直接拖拽进输入框上传即可。')
+    [void]$sb.AppendLine('3. 也可在 B 站私信或评论区反馈；本文件已自动脱敏（不含系统用户名、个人路径、游戏截图与 UID）。')
+    [void]$sb.AppendLine('')
+    [void]$sb.AppendLine('【环境体检摘要】')
+    [void]$sb.AppendLine("报告时间      : $($now.ToString('yyyy-MM-dd HH:mm:ss'))")
+    [void]$sb.AppendLine("程序版本      : v6.4.3 (StandaloneExe=$($script:IsStandaloneExe))")
+    [void]$sb.AppendLine("操作系统      : $([Environment]::OSVersion.VersionString) (64BitOS=$([Environment]::Is64BitOperatingSystem))")
+    [void]$sb.AppendLine("主屏分辨率    : $($scr.Width)x$($scr.Height) | DPI 缩放: $([Math]::Round($dpiScale * 100))%")
+    [void]$sb.AppendLine("目标窗口状态  : $($script:State.TargetLabel) | 最小化=$($script:State.GameMinimized)")
+    [void]$sb.AppendLine("抓屏客户区    : $($cr.Width)x$($cr.Height) | 宽高比=$aspect [$aspectHint]")
+    [void]$sb.AppendLine("悬浮窗设置    : AntiCapture=$($script:State.AntiCapture) | Opacity=$($script:State.OpacityVal) | Width=$($script:State.WindowWidth)")
+    [void]$sb.AppendLine("DouZero 权重  : IsLoaded=$($script:DouZero.IsLoaded) | LoadError=$($script:DouZero.LoadError)")
+    [void]$sb.AppendLine("当前牌局状态  : Phase=$($script:State.GamePhase) | HandLocked=$($script:State.HandLocked) | LL=$($script:State.LandlordSeat) | Hud=(L=$($script:State.LeftCardCount),R=$($script:State.RightCardCount),M=$($script:State.LiveMyCount))")
+    if (-not [string]::IsNullOrWhiteSpace($script:State.LastWorkerErrMsg)) {
+        [void]$sb.AppendLine("最近后台异常  : $($script:State.LastWorkerErrMsg)")
+    }
+    [void]$sb.AppendLine('')
+
+    $todayLog = Join-Path $script:LogDir ("session-{0}.log" -f $now.ToString('yyyyMMdd'))
+    [void]$sb.AppendLine('---------------- 今日运行日志 (session log) ----------------')
+    if (Test-Path $todayLog) {
+        $rawLog = [System.IO.File]::ReadAllText($todayLog, [System.Text.UTF8Encoding]::new($false))
+        if ($rawLog.Length -gt 260000) {
+            $rawLog = "... (仅保留末尾 260 KB) ..." + [Environment]::NewLine + $rawLog.Substring($rawLog.Length - 260000)
+        }
+        [void]$sb.AppendLine($rawLog)
+    } else {
+        [void]$sb.AppendLine('(今日暂无运行记录)')
+    }
+
+    $crashLog = Join-Path $script:LogDir 'crash.log'
+    if (Test-Path $crashLog) {
+        [void]$sb.AppendLine('')
+        [void]$sb.AppendLine('---------------- 崩溃记录 (crash.log) ----------------')
+        $rawCrash = [System.IO.File]::ReadAllText($crashLog, [System.Text.UTF8Encoding]::new($false))
+        if ($rawCrash.Length -gt 40000) { $rawCrash = $rawCrash.Substring($rawCrash.Length - 40000) }
+        [void]$sb.AppendLine($rawCrash)
+    }
+
+    $finalText = ConvertTo-SanitizedDiagText -Text $sb.ToString()
+    $outDir = Split-Path $OutPath -Parent
+    if (-not [string]::IsNullOrWhiteSpace($outDir) -and (-not (Test-Path $outDir))) {
+        [void](New-Item -ItemType Directory -Path $outDir -Force)
+    }
+    [System.IO.File]::WriteAllText($OutPath, $finalText, [System.Text.UTF8Encoding]::new($false))
+    return $OutPath
+}
+
 function Add-PlayLog {
     param(
         [string]$Text,
@@ -1791,6 +1878,8 @@ $xamlString = @'
             <Setter Property="Padding" Value="6,2"/>
             <Setter Property="FontSize" Value="10.5"/>
             <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
@@ -1806,6 +1895,105 @@ $xamlString = @'
                                 <Setter Property="Foreground" Value="#F8FAFC"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Dark Glassmorphic ScrollBar (matching Endfield obsidian/cyan theme) -->
+        <Style x:Key="DarkScrollLineBtn" TargetType="RepeatButton">
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Height" Value="12"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RepeatButton">
+                        <Border x:Name="bd" Background="Transparent" CornerRadius="3.5" Margin="1,0.5">
+                            <Path x:Name="arrow" Data="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}"
+                                  Stroke="#64748B" StrokeThickness="1.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                                  HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="bd" Property="Background" Value="#1E293B"/>
+                                <Setter TargetName="arrow" Property="Stroke" Value="#38BDF8"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="bd" Property="Background" Value="#334155"/>
+                                <Setter TargetName="arrow" Property="Stroke" Value="#BAE6FD"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="DarkScrollPageBtn" TargetType="RepeatButton">
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="IsTabStop" Value="False"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RepeatButton">
+                        <Border Background="Transparent"/>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="DarkScrollThumb" TargetType="Thumb">
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Thumb">
+                        <Border x:Name="thumbBd" Background="#334155" CornerRadius="3" Margin="1.5,1" MinHeight="10"/>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="thumbBd" Property="Background">
+                                    <Setter.Value>
+                                        <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                            <GradientStop Color="#38BDF8" Offset="0"/>
+                                            <GradientStop Color="#818CF8" Offset="1"/>
+                                        </LinearGradientBrush>
+                                    </Setter.Value>
+                                </Setter>
+                            </Trigger>
+                            <Trigger Property="IsDragging" Value="True">
+                                <Setter TargetName="thumbBd" Property="Background" Value="#7DD3FC"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style TargetType="ScrollBar">
+            <Setter Property="Width" Value="13"/>
+            <Setter Property="MinWidth" Value="13"/>
+            <Setter Property="Background" Value="#121C2E"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ScrollBar">
+                        <Border Background="{TemplateBinding Background}" BorderBrush="#1E293B" BorderThickness="1" CornerRadius="5.5" Margin="2,0,0,0">
+                            <Grid SnapsToDevicePixels="True">
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="*"/>
+                                    <RowDefinition Height="Auto"/>
+                                </Grid.RowDefinitions>
+                                <RepeatButton Grid.Row="0" Style="{StaticResource DarkScrollLineBtn}" Command="ScrollBar.LineUpCommand" Tag="M 0,3.5 L 3,0.5 L 6,3.5"/>
+                                <Track x:Name="PART_Track" Grid.Row="1" IsDirectionReversed="True">
+                                    <Track.DecreaseRepeatButton>
+                                        <RepeatButton Style="{StaticResource DarkScrollPageBtn}" Command="ScrollBar.PageUpCommand"/>
+                                    </Track.DecreaseRepeatButton>
+                                    <Track.Thumb>
+                                        <Thumb Style="{StaticResource DarkScrollThumb}"/>
+                                    </Track.Thumb>
+                                    <Track.IncreaseRepeatButton>
+                                        <RepeatButton Style="{StaticResource DarkScrollPageBtn}" Command="ScrollBar.PageDownCommand"/>
+                                    </Track.IncreaseRepeatButton>
+                                </Track>
+                                <RepeatButton Grid.Row="2" Style="{StaticResource DarkScrollLineBtn}" Command="ScrollBar.LineDownCommand" Tag="M 0,0.5 L 3,3.5 L 6,0.5"/>
+                            </Grid>
+                        </Border>
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
@@ -2065,16 +2253,19 @@ $xamlString = @'
                                 <TextBlock Text="（滚轮可回看全部）" Foreground="#475569" FontSize="9.5" VerticalAlignment="Center"/>
                             </StackPanel>
                             <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,10,0"
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,8,0"
                                             ToolTip="设计初衷：防视觉自遮挡（常态推荐开启），抓屏可穿透本界面直接看牌，可任意叠放&#x0a;关闭后录屏/截图可见本窗口，但请将其拖到或缩放到不遮盖底牌、出牌区与手牌的位置">
                                     <TextBlock Text="防录屏" Foreground="#64748B" FontSize="9.5" VerticalAlignment="Center" Margin="0,0,4,0"/>
                                     <CheckBox x:Name="ChkAntiCapture" Style="{StaticResource ModernToggle}" IsChecked="True" VerticalAlignment="Center"/>
                                 </StackPanel>
                                 <Button x:Name="BtnExpandLog" Content="展开" Style="{StaticResource TopBtn}"
-                                        Padding="5,0.5" FontSize="9.5" Margin="0,0,10,0"/>
-                                <TextBlock Text="透明" Foreground="#64748B" FontSize="9.5" VerticalAlignment="Center" Margin="0,0,5,0"/>
+                                        Padding="5,0.5" FontSize="9.5" Margin="0,0,6,0"/>
+                                <Button x:Name="BtnExportLog" Content="日志" Style="{StaticResource TopBtn}"
+                                        Padding="5,0.5" FontSize="9.5" Margin="0,0,8,0"
+                                        ToolTip="一键导出脱敏诊断报告到桌面（不含个人用户名/截图/UID），可直接拖进 GitHub Issue 或 B 站私信反馈问题"/>
+                                <TextBlock Text="透明" Foreground="#64748B" FontSize="9.5" VerticalAlignment="Center" Margin="0,0,4,0"/>
                                 <Slider x:Name="SliderOpacity" Style="{StaticResource ModernSlider}"
-                                        Width="72" Minimum="0.35" Maximum="1.0" Value="0.92" VerticalAlignment="Center"/>
+                                        Width="66" Minimum="0.35" Maximum="1.0" Value="0.92" VerticalAlignment="Center"/>
                                 <TextBlock x:Name="TxtOpacityPct" Text="92%" Foreground="#94A3B8" FontSize="9.5" Width="28" TextAlignment="Right" VerticalAlignment="Center"/>
                             </StackPanel>
                         </Grid>
@@ -2143,7 +2334,7 @@ $names = @(
     'BadgeReason', 'TxtReasonTag', 'TxtTelemetry', 'TxtAiHeadline', 'TxtAiSubline',
     'CardStripGrid', 'TxtBombAlert',
     'TxtBottomEmpty', 'BottomChipsHost',
-    'ChkAntiCapture', 'BtnExpandLog', 'SliderOpacity', 'TxtOpacityPct', 'LogListBox'
+    'ChkAntiCapture', 'BtnExpandLog', 'BtnExportLog', 'SliderOpacity', 'TxtOpacityPct', 'LogListBox'
 )
 foreach ($n in $names) {
     $c = $script:Window.FindName($n)
@@ -2546,6 +2737,28 @@ $script:UI['BtnExpandLog'].Add_Click({
     if ($script:LogEntries.Count -gt 0) {
         $script:UI['LogListBox'].ScrollIntoView($script:LogEntries[$script:LogEntries.Count - 1])
     }
+})
+
+$script:UI['BtnExportLog'].Add_Click({
+    try {
+        $exported = Export-DiagnosticReport
+        Add-PlayLog -Text "📋 已导出脱敏诊断报告到桌面（可直接拖进 GitHub Issue 反馈）" -AccentHex '#38BDF8'
+        try { Start-Process 'explorer.exe' -ArgumentList "/select,`"$exported`"" } catch {}
+    } catch {
+        Write-DiagLog -Level 'ERR' -Message "Export-DiagnosticReport failed: $($_.Exception.Message)"
+        Add-PlayLog -Text "⚠ 导出诊断报告失败：$($_.Exception.Message)" -AccentHex '#F87171'
+    }
+})
+
+$script:Window.Dispatcher.add_UnhandledException({
+    param($sender, $e)
+    try {
+        $exMsg = ConvertTo-SanitizedDiagText -Text ($e.Exception.ToString())
+        Write-DiagLog -Level 'CRASH' -Message $exMsg
+        if (-not (Test-Path $script:LogDir)) { [void](New-Item -ItemType Directory -Path $script:LogDir -Force) }
+        $crashFile = Join-Path $script:LogDir 'crash.log'
+        [System.IO.File]::AppendAllText($crashFile, "[$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] [UI_DISPATCHER]`r`n$exMsg`r`n", [System.Text.UTF8Encoding]::new($false))
+    } catch {}
 })
 
 $script:UI['SliderOpacity'].Add_ValueChanged({
@@ -3110,6 +3323,25 @@ if ($TestOnly) {
     }
     Write-Output "TEST_17_V642_BOMB_REPAIR_GAMEOVER_AND_DEAL_GUARDS: PASS (A->AAAA bomb repair | Right=0 no GAME_OVER thrash | Lobby & Deal clean)"
 
+    # TEST 18: 1-Click Anonymized Diagnostic Report Export & Username/Path Sanitization
+    $tmpRep = Join-Path $env:TEMP ("huandai-diag-test-{0}.txt" -f [Guid]::NewGuid().ToString('N'))
+    try {
+        $script:State.LastWorkerErrMsg = "Sample path $([Environment]::GetFolderPath([Environment+SpecialFolder]::UserProfile))\secret.txt"
+        $outRep = Export-DiagnosticReport -OutPath $tmpRep
+        if (-not (Test-Path $outRep)) { throw "TEST_18 report file not created!" }
+        $repTxt = [System.IO.File]::ReadAllText($outRep, [System.Text.UTF8Encoding]::new($false))
+        $uName = [Environment]::UserName
+        if ($repTxt -notmatch 'v6\.4\.3' -or $repTxt -notmatch 'issues/new' -or $repTxt -notmatch 'C:\\Users\\<USER>') {
+            throw "TEST_18 missing expected header or sanitized path marker!"
+        }
+        if (-not [string]::IsNullOrWhiteSpace($uName) -and $uName.Length -ge 2 -and $repTxt.Contains($uName)) {
+            throw "TEST_18 privacy leak: report still contained local username!"
+        }
+        Write-Output "TEST_18_ANONYMIZED_DIAG_EXPORT: PASS (Header + GitHub Issue guide + 0 username/path leaks)"
+    } finally {
+        if (Test-Path $tmpRep) { Remove-Item $tmpRep -Force -ErrorAction SilentlyContinue }
+    }
+
     Reset-MatchState
     Write-Output 'ALL_V6_TESTS_PASSED'
     exit 0
@@ -3121,7 +3353,7 @@ $script:UI['SliderOpacity'].Value = $script:State.OpacityVal
 $script:UI['TxtOpacityPct'].Text = "$([int][Math]::Round($script:State.OpacityVal * 100))%"
 $script:UI['ChkAntiCapture'].IsChecked = [bool]$script:State.AntiCapture
 $acTag = if ($script:State.AntiCapture) { '防录屏:开' } else { '防录屏:关' }
-Write-DiagLog -Level 'INFO' -Message "=== Session Start V6.4.2 | Target=$($script:State.TargetLabel) | AntiCapture=$($script:State.AntiCapture) | Opacity=$($script:State.OpacityVal) | Width=$($script:State.WindowWidth) | DouZeroLoaded=$($script:DouZero.IsLoaded) ==="
+Write-DiagLog -Level 'INFO' -Message "=== Session Start V6.4.3 | Target=$($script:State.TargetLabel) | AntiCapture=$($script:State.AntiCapture) | Opacity=$($script:State.OpacityVal) | Width=$($script:State.WindowWidth) | DouZeroLoaded=$($script:DouZero.IsLoaded) ==="
 Add-PlayLog -Text "🤖 环带斗牌求解器就绪 · [$($script:State.TargetLabel)] · $acTag" -AccentHex '#38BDF8'
 Update-UI
 Sync-WindowAspectHeight -TargetWidth ([double]$script:State.WindowWidth)

@@ -1,6 +1,6 @@
 # 环带斗牌求解器 (Huandai Card Solver)
 
-[![Version](https://img.shields.io/badge/version-v6.4.2-38BDF8.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v6.4.3-38BDF8.svg)](CHANGELOG.md)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%2F%2011%20PC-0EA5E9.svg)](#系统与画面要求必读)
 [![Dependencies](https://img.shields.io/badge/dependencies-Zero%20(Single--File%20EXE)-10B981.svg)](#快速开始)
 [![License](https://img.shields.io/badge/license-MIT-F59E0B.svg)](LICENSE)
@@ -59,7 +59,7 @@
 
 ### 方式一：单文件绿色版（推荐）
 
-1. 从右侧 **[Releases](../../releases)** 下载单个文件 **`HuandaiCardSolver-v6.4.2-win64.exe`**（约 16.3 MB，已内嵌全部模型与图标，无需解压、无需附带任何文件夹）；
+1. 从右侧 **[Releases](../../releases)** 下载单个文件 **`HuandaiCardSolver-v6.4.3-win64.exe`**（约 16.3 MB，已内嵌全部模型与图标，无需解压、无需附带任何文件夹）；
 2. 直接放到桌面或任意位置（可随意重命名为 `环带斗牌求解器.exe`），将游戏设为 **16:9 窗口模式或无边框窗口模式**；
 3. 双击该 `.exe` 即可无黑框秒启（再次双击会自动唤起已打开的悬浮窗，不会重复多开）；
 4. 拖动顶部标题栏移动位置，拖动四边/四角自由等比缩放；常态保持底部 `防录屏` 开启即可随意叠放。
@@ -108,9 +108,20 @@ huandai-card-solver/
 
 ---
 
+## 遇到 Bug / 识别异常如何反馈？（3 步搞定）
+
+1. **一键导出脱敏日志**：点击悬浮窗右下角 **`日志`** 按钮，程序会自动在桌面生成一份 **`环带斗牌求解器-诊断报告-YYYYMMDD-HHMMSS.txt`** 并打开文件夹选中它；
+   - 报告仅包含屏幕分辨率、DPI、游戏窗口比例、权重加载状态与文字版状态机轨迹，**已自动脱敏，不含你的电脑用户名、本地路径、游戏截图或 UID**；
+2. **提交到 GitHub Issues（推荐，支持直接拖拽文件）**：
+   - 打开本仓库的 **[Issues → New Issue](../../issues/new)**；
+   - 简单写一句你遇到的问题（例如“第几回合漏识别了什么牌”或“无法启动”），然后**直接把桌面上那个 `.txt` 报告文件用鼠标拖进 GitHub 输入框里**，点提交即可；
+3. 如果没有 GitHub 账号，也可以直接把桌面导出的 `.txt` 文件通过 B 站私信发送给作者。
+
+---
+
 ## 运行自动化测试
 
-项目内置 **17 套**端到端自动化回归测试，支持单文件 EXE 与源码双模式验证：
+项目内置 **18 套**端到端自动化回归测试，支持单文件 EXE 与源码双模式验证：
 
 ```powershell
 # 测试单文件 EXE

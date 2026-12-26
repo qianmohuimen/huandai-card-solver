@@ -2,6 +2,14 @@
 
 All notable changes to **环带斗牌求解器 (Huandai Card Solver)** are documented in this file.
 
+## [v6.4.3] - 2026-12-26
+### Added
+- **1-Click Anonymized Diagnostic Report Export (`日志` Button)**: Click `日志` on the bottom bar to generate a privacy-safe `.txt` diagnostic report directly on the Desktop (and auto-highlight it in Explorer), including OS version, monitor DPI, Endfield window resolution & 16:9 aspect-ratio check, `DouZero` status, sanitized `session-*.log` + `crash.log`, and drag-and-drop GitHub Issue submission instructions—strictly scrubbing Windows usernames and local user paths with zero screenshots/UIDs.
+- **WPF Global UI Exception Logging**: Hooked `Dispatcher.UnhandledException` into `crash.log` so any unexpected UI error is recorded for remote diagnosis.
+
+### Changed
+- **Beautified Dark Glassmorphic Log ScrollBar**: Replaced the bright default Windows Classic scrollbar and arrows with a custom obsidian-and-cyan vector-chevron scrollbar (`#121C2E` track, `#64748B → #38BDF8` hover chevrons, `#2B3B55 → #38BDF8/#818CF8` gradient thumb) and removed dotted keyboard focus rectangles on bottom/top toolbar buttons.
+
 ## [v6.4.2] - 2026-12-26
 ### Fixed
 - **Occluded 4-Card Bomb Repair & Illegal Non-Beating Play Quarantine**: Upgraded dual-constraint opponent repair (`Case 3`) and cross-turn `PrePlayHud` baseline syncing so partially occluded bombs (e.g., `A A A A` seen as single `A` over `2` with `HudDelta >= 4` when expanded overlay overlaps the left play zone with `防录屏` off) automatically repair to `A A A A` instead of recommending an illegal single; un-repaired plays that cannot legally beat the table move are quarantined from `CurrentTableMove` and `ActionHistory`.
