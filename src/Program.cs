@@ -14,8 +14,8 @@ using System.Windows.Media.Imaging;
 [assembly: AssemblyDescription("明日方舟：终末地「环带斗牌」零依赖纯本地离线 AI 求解器")]
 [assembly: AssemblyProduct("环带斗牌求解器 (Huandai Card Solver)")]
 [assembly: AssemblyCopyright("MIT License - qianmohuimen")]
-[assembly: AssemblyVersion("6.4.1.0")]
-[assembly: AssemblyFileVersion("6.4.1.0")]
+[assembly: AssemblyVersion("6.4.2.0")]
+[assembly: AssemblyFileVersion("6.4.2.0")]
 
 public static class HuandaiAppHost {
     [DllImport("kernel32.dll", SetLastError = true)]

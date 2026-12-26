@@ -187,9 +187,11 @@ $script:State = @{
     LastFrameStatic = $false
 
     # Lifecycle Phase: IDLE | BIDDING | PLAYING | GAME_OVER
-    GamePhase       = 'IDLE'
-    GameOverReason  = ''
-    EmptyBoardTicks = 0
+    GamePhase        = 'IDLE'
+    GameOverReason   = ''
+    GameOverHandSig  = ''
+    GameOverSawClear = $false
+    EmptyBoardTicks  = 0
 
     # Round & Seat Tracking (Clockwise: Me[0] -> Left[2] -> Right[1] -> Me[0])
     LandlordSeat        = -1   # -1=Unknown, 0=Me, 1=Right, 2=Left
@@ -371,6 +373,8 @@ function Reset-MatchState {
     $script:State.BottomSigLocked = ''
     $script:State.GamePhase = 'IDLE'
     $script:State.GameOverReason = ''
+    $script:State.GameOverHandSig = ''
+    $script:State.GameOverSawClear = $false
     $script:State.EmptyBoardTicks = 0
     $script:State.LandlordSeat = -1
     $script:State.LandlordLocked = $false
@@ -471,6 +475,8 @@ function Enter-GameOverState {
     if ($script:State.GamePhase -eq 'GAME_OVER') { return }
     $script:State.GamePhase = 'GAME_OVER'
     $script:State.GameOverReason = $Reason
+    $script:State.GameOverHandSig = Get-RankSignature -CardRanks @($script:State.LiveMyHand)
+    $script:State.GameOverSawClear = $false
     $script:State.ActiveTurnSeat = -1
     $script:State.HasNoPlayBanner = $false
     $script:State.LastSolvedKey = ''
@@ -785,15 +791,23 @@ function Repair-ObservedOpponentPlay {
         }
     }
 
-    # Case 3: Bomb missed as Triple (obsTot == 3, same rank r <= 12, HudDelta == 4, and not following TripleSingle)
-    if ($obsTot -eq 3 -and $HudDelta -eq 4 -and $obsMove.IsValid -and $obsMove.Type -eq [MoveType]::Triple -and $obsMove.MainRank -le 12) {
+    # Case 3: Bomb missed as Single/Pair/Triple (e.g. A A A A occluded to A / A A / A A A)
+    # When HudDelta == 4 (or >= 4 against Single/Pair/Triple where raw cannot legally beat prevMove)
+    # and all observed cards share one rank r <= 12 with >= 4 available -> mathematically MUST be Bomb r r r r!
+    if ($obsTot -ge 1 -and $obsTot -le 3 -and $HudDelta -ge 4 -and $obsMove.IsValid -and $obsMove.MainRank -le 12 -and
+        ($obsMove.Type -eq [MoveType]::Single -or $obsMove.Type -eq [MoveType]::Pair -or $obsMove.Type -eq [MoveType]::Triple)) {
         $r = $obsMove.MainRank
-        if ($avail15[$r] -ge 4 -and ($null -eq $prevMove -or $prevMove.Type -ne [MoveType]::TripleSingle)) {
+        $exactFour = ($HudDelta -eq 4)
+        $beatsNothing = ($null -ne $prevMove -and (-not $obsMove.Beats($prevMove)) -and
+                         ($prevMove.Type -eq [MoveType]::Single -or $prevMove.Type -eq [MoveType]::Pair -or $prevMove.Type -eq [MoveType]::Triple))
+        $allowBomb = ($exactFour -and ($obsTot -eq 3 -or ($null -ne $prevMove -and $prevMove.Type -ne [MoveType]::TripleSingle))) -or
+                     ($beatsNothing -and $HudDelta -ge 4)
+        if ($allowBomb -and $avail15[$r] -ge 4 -and ($null -eq $prevMove -or $prevMove.Type -ne [MoveType]::TripleSingle)) {
             $bombCnt = New-Object int[] 15; $bombCnt[$r] = 4
             $bombM = [DouDizhuAI]::ParsePlayedCards($bombCnt)
             if ($null -eq $prevMove -or $bombM.Beats($prevMove)) {
                 $rkName = [DouDizhuAI]::RankNames[$r]
-                return [PSCustomObject]@{ Ranks = @($rkName, $rkName, $rkName, $rkName); Repaired = $true; Reason = '校验补全' }
+                return [PSCustomObject]@{ Ranks = @($rkName, $rkName, $rkName, $rkName); Repaired = $true; Reason = '炸弹校验补全' }
             }
         }
     }
@@ -1086,8 +1100,12 @@ function Update-OpponentPlayZone {
     $finalRanks = [string[]]$rep.Ranks
     $newCounts = [DouDizhuAI]::RanksToCounts($finalRanks)
     $finalTot = [DouDizhuAI]::TotalCount($newCounts)
+    $pmNew = [DouDizhuAI]::ParsePlayedCards($newCounts)
+    $prevTable = if ($script:State.CurrentTableLeader -ge 0 -and $script:State.CurrentTableLeader -ne $ActorSeat -and
+                     $null -ne $script:State.CurrentTableMove -and $script:State.CurrentTableMove.IsValid) { $script:State.CurrentTableMove } else { $null }
+    $beatsTable = ($pmNew.IsValid -and ($null -eq $prevTable -or $pmNew.Beats($prevTable)))
 
-    Apply-BatchDeduction -CardRanks $finalRanks -ActorSeat $ActorSeat
+    Apply-BatchDeduction -CardRanks $finalRanks -ActorSeat $ActorSeat -SuppressHistoryAppend (-not $beatsTable)
     if ($isRight) {
         $script:State.ActiveRightCounts = $newCounts
         $script:State.LiveRightRanks = @(Convert-Counts15ToRanks -Counts $newCounts)
@@ -1098,6 +1116,10 @@ function Update-OpponentPlayZone {
             $script:State.RightPlayHudSynced = $true
         } else {
             $script:State.RightPlayHudSynced = $false
+        }
+        # Cross-turn sync: if Left's active play zone is empty, freeze Left's PrePlayHud baseline at its current HUD count
+        if ($script:State.HudLeftLocked -and [DouDizhuAI]::TotalCount($script:State.ActiveLeftCounts) -eq 0) {
+            $script:State.PrePlayHudLeftCount = $script:State.LeftCardCount
         }
     } else {
         $script:State.ActiveLeftCounts = $newCounts
@@ -1110,12 +1132,14 @@ function Update-OpponentPlayZone {
         } else {
             $script:State.LeftPlayHudSynced = $false
         }
+        if ($script:State.HudRightLocked -and [DouDizhuAI]::TotalCount($script:State.ActiveRightCounts) -eq 0) {
+            $script:State.PrePlayHudRightCount = $script:State.RightCardCount
+        }
     }
-    $pmNew = [DouDizhuAI]::ParsePlayedCards($newCounts)
-    if ($pmNew.IsValid) { $script:State.CurrentTableMove = $pmNew; $script:State.CurrentTableLeader = $ActorSeat }
+    if ($beatsTable) { $script:State.CurrentTableMove = $pmNew; $script:State.CurrentTableLeader = $ActorSeat }
 
     $remN = if ($isRight) { $script:State.RightCardCount } else { $script:State.LeftCardCount }
-    $repTag = if ($rep.Repaired) { "·$($rep.Reason)" } else { '' }
+    $repTag = if ($rep.Repaired) { "·$($rep.Reason)" } elseif (-not $beatsTable) { '·疑似被遮挡' } else { '' }
     Add-PlayLog -Text "$icon 出牌：$(Format-MoveLogSummary -Counts15 $newCounts)$repTag [剩$remN]" -AccentHex $col
     return $true
 }
@@ -1318,10 +1342,17 @@ function Process-ScanResult {
         ($script:State.HandLocked -or $script:State.GamePhase -eq 'GAME_OVER' -or $script:State.BottomRecorded -or $script:State.LandlordLocked)) {
         $needNewGameReason = '🆕 检测到新开局发牌，进入夺权识别阶段'
     }
-    # Trigger 4: Waking up from GAME_OVER when new hand (not empty/0-HUD) or NEW distinct bottom cards appear
+    # Trigger 4: Waking up from GAME_OVER — NEVER re-wake while ANY player HUD is 0 or same lingering finished board is shown!
+    if ($script:State.GamePhase -eq 'GAME_OVER' -and $hRanks.Count -eq 0 -and $bRanks.Count -eq 0 -and (-not $ScanRes.HasAnyRoleBadge)) {
+        $script:State.GameOverSawClear = $true
+    }
     if ($needNewGameReason -eq '' -and $script:State.GamePhase -eq 'GAME_OVER') {
-        if (($hRanks.Count -ge 15 -and $script:State.PendHandCnt -ge 2 -and $detM -ne 0) -or
-            ($bRanks.Count -eq 3 -and $script:State.PendBottomCnt -ge 2 -and $bSig -ne $script:State.BottomSigLocked)) {
+        $anySeatZero = ($detL -eq 0 -or $detR -eq 0 -or $detM -eq 0)
+        $sameOldBot  = ($bRanks.Count -eq 3 -and $script:State.BottomSigLocked -ne '' -and $bSig -eq $script:State.BottomSigLocked)
+        $isNewHandWake = ($hRanks.Count -ge 15 -and $script:State.PendHandCnt -ge 2 -and (-not $anySeatZero) -and (-not $sameOldBot) -and
+                          ($hSig -ne $script:State.GameOverHandSig -or $ScanRes.IsBiddingButtonVisible -or $detStartBid -ge 0 -or $script:State.GameOverSawClear))
+        $isNewBotWake  = ($bRanks.Count -eq 3 -and $script:State.PendBottomCnt -ge 2 -and (-not $anySeatZero) -and $bSig -ne $script:State.BottomSigLocked)
+        if ($isNewHandWake -or $isNewBotWake) {
             $needNewGameReason = '🆕 检测到新一局开始，自动恢复工作'
         }
     }
@@ -1389,10 +1420,10 @@ function Process-ScanResult {
         if ($detR -eq 0 -and $script:State.PendHudRightCnt -ge 2) { Enter-GameOverState -Reason '右家已出完手牌'; return $true }
         if ($detM -eq 0 -and $script:State.PendHudMyCnt -ge 2)    { Enter-GameOverState -Reason '我方已出完手牌'; return $true }
 
-        # Condition B: Board cleared into settlement / lobby screen (no hand, no bottom3, no badges, no timer for 4 frames)
+        # Condition B: Board cleared into settlement / lobby screen (~1.6s continuous empty board so brief ~0.7s cut-in banners never false-reset!)
         if ($hRanks.Count -eq 0 -and $bRanks.Count -eq 0 -and (-not $ScanRes.HasAnyRoleBadge) -and $detTurn -eq -1) {
             $script:State.EmptyBoardTicks++
-            if ($script:State.EmptyBoardTicks -ge 4) {
+            if ($script:State.EmptyBoardTicks -ge 18) {
                 Enter-GameOverState -Reason '进入结算/离桌画面'
                 return $true
             }
@@ -1413,10 +1444,11 @@ function Process-ScanResult {
 
     # ============================================================
     # CLOCKWISE 2-BID BIDDING PHASE TRACKING (Me=0 -> Left=2 -> Right=1 -> Me=0)
+    # Require >= 15 cards in hand (or already in BIDDING) so lobby graphics NEVER falsely trigger BIDDING!
     # ============================================================
     $inBiddingStage = ((-not $script:State.BottomRecorded) -and (-not $script:State.LandlordLocked) -and (-not $script:State.HandLocked) -and
                        $bRanks.Count -eq 0 -and (-not $ScanRes.HasAnyRoleBadge) -and
-                       ($hRanks.Count -eq 17 -or $ScanRes.IsBiddingButtonVisible -or $detStartBid -ge 0 -or $detLeftBid -gt 0 -or $detRightBid -gt 0))
+                       ($hRanks.Count -ge 15 -or ($script:State.GamePhase -eq 'BIDDING' -and ($ScanRes.IsBiddingButtonVisible -or $detStartBid -ge 0 -or $detLeftBid -gt 0 -or $detRightBid -gt 0))))
     if ($inBiddingStage) {
         if ($script:State.GamePhase -ne 'BIDDING') {
             $script:State.GamePhase = 'BIDDING'
@@ -1593,8 +1625,9 @@ function Process-ScanResult {
         if ($script:State.LiveMyCount -ne $detM) { $script:State.LiveMyCount = $detM; $changed = $true }
     }
 
-    # Auto-detect or auto-correct Landlord seat from green shield badge (3 frames if correcting)
-    if ($detLL -ge 0) {
+    # Auto-detect or auto-correct Landlord seat from green shield badge (only on an actual card table, never on lobby screens!)
+    $onCardTable = ($hRanks.Count -ge 10 -or $script:State.HandLocked -or $bRanks.Count -eq 3 -or $detL -ge 0 -or $detR -ge 0 -or $detM -ge 0)
+    if ($detLL -ge 0 -and $onCardTable) {
         if ((-not $script:State.LandlordLocked) -and $script:State.PendLandlordCnt -ge 2) {
             Set-LandlordSeatInternal -Seat $detLL -Force $false
             $changed = $true
@@ -1623,8 +1656,10 @@ function Process-ScanResult {
     }
 
     # 2. Auto-lock My Hand once match starts (Bottom 3 face-up OR Landlord locked OR role badge + HUD >= 15)
+    # Guard against premature 15/16-card lock during deal animation: require exact 17/20 unless Bottom3 or valid HUD confirms match started!
     $matchStarted = ($script:State.BottomRecorded -or $script:State.LandlordLocked -or ($ScanRes.HasAnyRoleBadge -and $detM -ge 15))
-    if ((-not $script:State.HandLocked) -and $matchStarted -and $hRanks.Count -ge 15 -and $script:State.PendHandCnt -ge 2) {
+    $handCountReady = ($hRanks.Count -eq 17 -or $hRanks.Count -eq 20 -or ($hRanks.Count -ge 15 -and ($script:State.BottomRecorded -or $detM -ge 15)))
+    if ((-not $script:State.HandLocked) -and $matchStarted -and $handCountReady -and $script:State.PendHandCnt -ge 2) {
         if ($hRanks.Count -eq 20) { Set-LandlordSeatInternal -Seat 0 -Force $true }
         Apply-BatchDeduction -CardRanks $hRanks -ActorSeat 0
         $script:State.InitialHandMap = @{}
@@ -1662,8 +1697,9 @@ function Process-ScanResult {
         }
     }
 
-    # 3. Track My Played cards (with bottom-3 fly-in guard + internal-gap repair + strict illegal-move quarantine!)
-    if ($script:State.PendMyPlayCnt -ge 2 -and $mSig -ne $script:State.LastMyPlaySig) {
+    # 3. Track My Played cards (ONLY after match started — prevents lobby/deal-animation flying cards logging as MyPlayed!)
+    $canTrackPlays = ($script:State.HandLocked -or $script:State.BottomRecorded -or $script:State.LandlordLocked) -and ($script:State.GamePhase -ne 'BIDDING')
+    if ($canTrackPlays -and $script:State.PendMyPlayCnt -ge 2 -and $mSig -ne $script:State.LastMyPlaySig) {
         $isBottomFlyIn = ($script:State.LandlordSeat -eq 0 -and $script:State.HudMyLocked -and $script:State.LiveMyCount -eq 20)
         if ($mRanks.Count -gt 0 -and (-not $isBottomFlyIn)) {
             $repMe = Repair-ObservedOpponentPlay -ActorSeat 0 -RawRanks $mRanks -HudDelta 0
@@ -1678,6 +1714,13 @@ function Process-ScanResult {
                 $script:State.CurrentTableLeader = 0
                 $script:State.TurnActedMe = $true
                 $script:State.PlaySeqCounter++; $script:State.MyPlaySeq = $script:State.PlaySeqCounter
+                # Cross-turn sync: freeze empty opponent PrePlayHud baselines when Me plays
+                if ($script:State.HudLeftLocked -and [DouDizhuAI]::TotalCount($script:State.ActiveLeftCounts) -eq 0) {
+                    $script:State.PrePlayHudLeftCount = $script:State.LeftCardCount
+                }
+                if ($script:State.HudRightLocked -and [DouDizhuAI]::TotalCount($script:State.ActiveRightCounts) -eq 0) {
+                    $script:State.PrePlayHudRightCount = $script:State.RightCardCount
+                }
                 $myN = if ($script:State.LiveMyCount -gt 0) { $script:State.LiveMyCount } else { $script:State.LiveMyHand.Count }
                 $repMeTag = if ($repMe.Repaired) { "·$($repMe.Reason)" } else { '' }
                 Add-PlayLog -Text "⬆ 我方出牌：$(Format-MoveLogSummary -Counts15 $mc15)$repMeTag [剩$myN]" -AccentHex '#6EE7B7'
@@ -1691,14 +1734,16 @@ function Process-ScanResult {
         }
     }
 
-    # 4. Left & Right Opponent Played Cards (dedup-safe against flicker)
-    if ($script:State.PendLeftCnt -ge 2 -and $lSig -ne $script:State.LastLeftSig) {
-        if (Update-OpponentPlayZone -ActorSeat 2 -NewRanks $lRanks) { $changed = $true }
-        $script:State.LastLeftSig = $lSig
-    }
-    if ($script:State.PendRightCnt -ge 2 -and $rSig -ne $script:State.LastRightSig) {
-        if (Update-OpponentPlayZone -ActorSeat 1 -NewRanks $rRanks) { $changed = $true }
-        $script:State.LastRightSig = $rSig
+    # 4. Left & Right Opponent Played Cards (ONLY after match started; dedup-safe against flicker)
+    if ($canTrackPlays) {
+        if ($script:State.PendLeftCnt -ge 2 -and $lSig -ne $script:State.LastLeftSig) {
+            if (Update-OpponentPlayZone -ActorSeat 2 -NewRanks $lRanks) { $changed = $true }
+            $script:State.LastLeftSig = $lSig
+        }
+        if ($script:State.PendRightCnt -ge 2 -and $rSig -ne $script:State.LastRightSig) {
+            if (Update-OpponentPlayZone -ActorSeat 1 -NewRanks $rRanks) { $changed = $true }
+            $script:State.LastRightSig = $rSig
+        }
     }
 
     # 5. Run DouZero Solver
@@ -2404,7 +2449,14 @@ function Sync-VisionWorkerConfig {
                 ($cr.X + [int]($cr.Width * 0.42)), ($cr.Y + [int]($cr.Height * 0.01)),
                 [int]($cr.Width * 0.21), [int]($cr.Height * 0.20)
             )
-            if ($maskRect.IntersectsWith($botZone)) {
+            $playZone = New-Object System.Drawing.Rectangle(
+                ($cr.X + [int]($cr.Width * 0.22)), ($cr.Y + [int]($cr.Height * 0.28)),
+                [int]($cr.Width * 0.56), [int]($cr.Height * 0.26)
+            )
+            if ($maskRect.IntersectsWith($playZone)) {
+                $script:State.OverlayOverlapWarned = $true
+                Add-PlayLog -Text '⚠ 防录屏已关且窗口盖住出牌区（请收起日志、移开窗口或开启防录屏，避免遮挡对手出牌）' -AccentHex '#FBBF24'
+            } elseif ($maskRect.IntersectsWith($botZone)) {
                 $script:State.OverlayOverlapWarned = $true
                 Add-PlayLog -Text '⚠ 防录屏已关且窗口盖住底牌区（仍可出牌求解；移开或开防录屏可读底牌）' -AccentHex '#FBBF24'
             }
@@ -2423,6 +2475,7 @@ $script:ResizeHook.add_ExitSizeMove({
         Save-AppConfig
     }
     $script:VisionWorker.RequestCacheReset()
+    $script:State.OverlayOverlapWarned = $false
     Sync-VisionWorkerConfig
 })
 
@@ -2487,6 +2540,7 @@ $script:UI['BtnExpandLog'].Add_Click({
     $script:State.IsLogExpanded = -not $script:State.IsLogExpanded
     $script:UI['LogListBox'].Height = if ($script:State.IsLogExpanded) { 126 } else { 42 }
     $script:UI['BtnExpandLog'].Content = if ($script:State.IsLogExpanded) { '收起' } else { '展开' }
+    $script:State.OverlayOverlapWarned = $false
     Sync-WindowAspectHeight -TargetWidth ([double]$script:State.WindowWidth)
     Sync-VisionWorkerConfig
     if ($script:LogEntries.Count -gt 0) {
@@ -2656,10 +2710,12 @@ if ($TestOnly) {
     if (-not $hasRightPassLog) { throw "TEST_5 expected automatic Right PASS log on turn-arrow transition!" }
     Write-Output "TEST_5_AUTO_NEWGAME_AND_TURN_LOG: PASS (Auto reset A Q 6->8 J 7, LL switched to Right, $($script:LogEntries.Count) log lines)"
 
-    # TEST 6: Auto Game-Over when opponent hits 0 cards OR settlement screen (4 empty frames) -> Auto wake-up on next game!
+    # TEST 6: Auto Game-Over when opponent hits 0 cards OR settlement screen (brief 4-frame cutscene must NOT trigger, 18 empty frames MUST!) -> Auto wake-up on next game!
     $sEnd = New-FakeScan -Bottom @() -Hand @() -LL -1 -HudL -1 -HudR -1 -HudM -1 -Turn -1 -HasBadge $false
     for ($k = 0; $k -lt 4; $k++) { [void](Process-ScanResult -ScanRes $sEnd) }
-    if ($script:State.GamePhase -ne 'GAME_OVER') { throw "TEST_6 auto game-over failed: phase=$($script:State.GamePhase)" }
+    if ($script:State.GamePhase -eq 'GAME_OVER') { throw "TEST_6 brief 4-frame cutscene falsely triggered GAME_OVER!" }
+    for ($k = 0; $k -lt 15; $k++) { [void](Process-ScanResult -ScanRes $sEnd) }
+    if ($script:State.GamePhase -ne 'GAME_OVER') { throw "TEST_6 auto game-over failed after 18 empty frames: phase=$($script:State.GamePhase)" }
     Update-UI
     if ($script:UI['TxtTurn'].Text -ne '已结束') { throw "TEST_6 UI game-over badge failed: $($script:UI['TxtTurn'].Text)" }
     # Wake up automatically on next bidding screen
@@ -3015,6 +3071,45 @@ if ($TestOnly) {
     }
     Write-Output "TEST_16_INTERNAL_GAP_QUARANTINE_AND_LIFECYCLE: PASS (KQJ987->KQJ10987 | KQJ98->KQJ1098 | JJ99->JJ101099 | GameOver & FlyIn guards OK)"
 
+    # TEST 17: v6.4.2 Real-Recording Regression Suite (Occluded Bomb A->AAAA repair, GAME_OVER Right=0 no thrash, Lobby/Deal no false triggers)
+    # 17a: Occluded 4-card bomb A A A A (seen as single A while beating Single 2, HudDelta=4 or 5) -> MUST repair to A A A A!
+    Reset-MatchState
+    Set-BottomCardsAuto -CardRanks @('4','3','2')
+    Set-LandlordSeatInternal -Seat 2 -Force $true
+    $script:State.HandLocked = $true; $script:State.GamePhase = 'PLAYING'
+    $script:State.LiveMyHand = @('BIG','SML','2','2','10','10','10','9','8','7','7','6','6','6','5','4')
+    $script:State.HudLeftLocked = $true; $script:State.LeftCardCount = 5; $script:State.PrePlayHudLeftCount = 9
+    $script:State.CurrentTableMove = [DouDizhuAI]::ParsePlayedCards([DouDizhuAI]::RanksToCounts([string[]]@('2')))
+    $script:State.CurrentTableLeader = 1
+    [void](Update-OpponentPlayZone -ActorSeat 2 -NewRanks @('A'))
+    if (($script:State.LiveLeftRanks -join ' ') -ne 'A A A A' -or $script:State.CurrentTableMove.Type -ne [MoveType]::Bomb) {
+        throw "TEST_17a occluded bomb A->AAAA repair failed: Left=[$($script:State.LiveLeftRanks -join ' ')] Type=$($script:State.CurrentTableMove.Type)"
+    }
+    # 17b: GAME_OVER when Right hits 0 cards while My hand still has 16 cards & same Bottom3 -> MUST stay GAME_OVER (zero thrashing!)
+    Reset-MatchState
+    Set-BottomCardsAuto -CardRanks @('4','3','2')
+    $script:State.HandLocked = $true; $script:State.GamePhase = 'PLAYING'
+    $script:State.LiveMyHand = @('BIG','SML','2','2','10','10','10','9','8','7','7','6','6','6','5','4')
+    Enter-GameOverState -Reason '右家已出完手牌'
+    $sVic = New-FakeScan -Bottom @('4','3','2') -Hand @('BIG','SML','2','2','10','10','10','9','8','7','7','6','6','6','5','4') -LL 2 -HudL 4 -HudR 0 -HudM 16 -Turn -1
+    for ($k = 0; $k -lt 4; $k++) { [void](Process-ScanResult -ScanRes $sVic) }
+    if ($script:State.GamePhase -ne 'GAME_OVER') {
+        throw "TEST_17b GAME_OVER thrashed back to $($script:State.GamePhase) while Right=0 on VICTORY screen!"
+    }
+    # 17c: Lobby & dealing animation (H=0..5 with flying card M=2 and lobby LL=2/Bid=True) must NOT lock Landlord, BIDDING, or MyPlayed!
+    Reset-MatchState
+    $sLobby = New-FakeScan -Bottom @() -Hand @() -LL 2 -Bid $true -HasBadge $false
+    [void](Process-ScanResult -ScanRes $sLobby); [void](Process-ScanResult -ScanRes $sLobby)
+    if ($script:State.LandlordLocked -or $script:State.GamePhase -eq 'BIDDING') {
+        throw "TEST_17c lobby frame falsely set LandlordLocked=$($script:State.LandlordLocked) Phase=$($script:State.GamePhase)"
+    }
+    $sDeal = New-FakeScan -Bottom @() -Hand @('6','10','9','8','2') -MyPlay @('2') -LL -1 -HasBadge $false
+    [void](Process-ScanResult -ScanRes $sDeal); [void](Process-ScanResult -ScanRes $sDeal)
+    if ($script:State.ActionHistory.Count -ne 0 -or $script:State.HandLocked) {
+        throw "TEST_17c deal animation falsely logged MyPlayed or locked hand!"
+    }
+    Write-Output "TEST_17_V642_BOMB_REPAIR_GAMEOVER_AND_DEAL_GUARDS: PASS (A->AAAA bomb repair | Right=0 no GAME_OVER thrash | Lobby & Deal clean)"
+
     Reset-MatchState
     Write-Output 'ALL_V6_TESTS_PASSED'
     exit 0
@@ -3026,7 +3121,7 @@ $script:UI['SliderOpacity'].Value = $script:State.OpacityVal
 $script:UI['TxtOpacityPct'].Text = "$([int][Math]::Round($script:State.OpacityVal * 100))%"
 $script:UI['ChkAntiCapture'].IsChecked = [bool]$script:State.AntiCapture
 $acTag = if ($script:State.AntiCapture) { '防录屏:开' } else { '防录屏:关' }
-Write-DiagLog -Level 'INFO' -Message "=== Session Start V6.4.1 | Target=$($script:State.TargetLabel) | AntiCapture=$($script:State.AntiCapture) | Opacity=$($script:State.OpacityVal) | Width=$($script:State.WindowWidth) | DouZeroLoaded=$($script:DouZero.IsLoaded) ==="
+Write-DiagLog -Level 'INFO' -Message "=== Session Start V6.4.2 | Target=$($script:State.TargetLabel) | AntiCapture=$($script:State.AntiCapture) | Opacity=$($script:State.OpacityVal) | Width=$($script:State.WindowWidth) | DouZeroLoaded=$($script:DouZero.IsLoaded) ==="
 Add-PlayLog -Text "🤖 环带斗牌求解器就绪 · [$($script:State.TargetLabel)] · $acTag" -AccentHex '#38BDF8'
 Update-UI
 Sync-WindowAspectHeight -TargetWidth ([double]$script:State.WindowWidth)

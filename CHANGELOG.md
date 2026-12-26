@@ -2,6 +2,14 @@
 
 All notable changes to **环带斗牌求解器 (Huandai Card Solver)** are documented in this file.
 
+## [v6.4.2] - 2026-12-26
+### Fixed
+- **Occluded 4-Card Bomb Repair & Illegal Non-Beating Play Quarantine**: Upgraded dual-constraint opponent repair (`Case 3`) and cross-turn `PrePlayHud` baseline syncing so partially occluded bombs (e.g., `A A A A` seen as single `A` over `2` with `HudDelta >= 4` when expanded overlay overlaps the left play zone with `防录屏` off) automatically repair to `A A A A` instead of recommending an illegal single; un-repaired plays that cannot legally beat the table move are quarantined from `CurrentTableMove` and `ActionHistory`.
+- **`GAME_OVER` Infinite Wake-Up Loop on Victory Banner**: Blocked `GAME_OVER` wake-up whenever ANY player HUD count is `0` (`HudL == 0 || HudR == 0 || HudM == 0`) or when the same finished match's lingering bottom-3 cards / hand signature remain on screen, eliminating repeated `本局已结束 ↔ 检测到新一局开始` thrashing.
+- **Mid-Game Cut-In Animation False `GAME_OVER`**: Raised `EmptyBoardTicks` settlement threshold from `4` frames (~0.34s) to `18` frames (~1.6s) so brief ~0.7s landlord-reveal / turn-start banners never reset an active match.
+- **Lobby & Dealing Animation False Triggers**: Required real card-table context (`H >= 15` for `BIDDING`, table context for Landlord locking, exact `17`/`20` deal completion before locking initial hand, and `HandLocked && PLAYING` before recording `MyPlayed` / opponent plays), eliminating lobby false `识别军阀身份` and dealing-animation false `我方出牌` / premature `16张` lock.
+- **Expanded-Log Play-Zone Self-Occlusion Warning**: Extended self-occlusion detection (when `防录屏` is OFF) to warn immediately whenever the overlay or expanded log panel overlaps the opponent play zone.
+
 ## [v6.4.1] - 2026-12-26
 ### Added
 - **Standalone Single-File Windows EXE (`环带斗牌求解器.exe`, ~16.3 MB)**: Compiled natively with Windows built-in .NET Framework 4.x `csc.exe` (`scripts/build-exe.ps1`), embedding all three C# engines, WPF script, custom multi-size icon (`src/app.ico`), PerMonitorV2 DPI manifest (`asInvoker`), and GZip-compressed DouZero ONNX weights directly into a single clickable executable—zero external dependencies, zero temp-file extraction, zero console flash.
